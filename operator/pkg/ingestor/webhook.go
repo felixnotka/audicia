@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"os"
 	"sync"
@@ -72,6 +73,9 @@ func (w *WebhookIngestor) Start(ctx context.Context) (<-chan auditv1.Event, erro
 		ReadHeaderTimeout: 10 * time.Second,
 		ReadTimeout:       30 * time.Second,
 		WriteTimeout:      30 * time.Second,
+		// Request contexts end with the ingestor, so a handler waiting for
+		// room on the channel stops waiting when the pipeline stops.
+		BaseContext: func(net.Listener) context.Context { return ctx },
 	}
 
 	// If a client CA is configured, enable mTLS: only clients presenting a
@@ -118,22 +122,35 @@ func (w *WebhookIngestor) handleAuditRequest(ch chan<- auditv1.Event, dedup *ded
 		}
 
 		for i := range eventList.Items {
-			event := eventList.Items[i]
-
-			auditID := string(event.AuditID)
-			if auditID != "" && dedup.seen(auditID) {
-				continue
-			}
-
-			select {
-			case ch <- event:
-			default:
+			if !deliver(req.Context(), ch, dedup, eventList.Items[i]) {
 				http.Error(rw, "too many requests", http.StatusTooManyRequests)
 				return
 			}
 		}
 
 		rw.WriteHeader(http.StatusOK)
+	}
+}
+
+// deliver puts an event on the channel unless its audit ID was seen before,
+// and reports false when ctx ends first. A full channel is backpressure from
+// the pipeline: waiting for room is better than refusing a batch that is
+// partly taken. An event that was not taken is forgotten again, so the
+// sender's retry delivers it; the events before it stay seen and are not
+// taken twice.
+func deliver(ctx context.Context, ch chan<- auditv1.Event, dedup *deduplicationCache, event auditv1.Event) bool {
+	auditID := string(event.AuditID)
+	if auditID != "" && dedup.seen(auditID) {
+		return true
+	}
+	select {
+	case ch <- event:
+		return true
+	case <-ctx.Done():
+		if auditID != "" {
+			dedup.forget(auditID)
+		}
+		return false
 	}
 }
 
@@ -145,7 +162,6 @@ func (w *WebhookIngestor) runServer(ctx context.Context, server *http.Server, ch
 	go func() {
 		webhookLog.Info("starting webhook HTTPS server", "port", w.Port)
 		if err := server.ListenAndServeTLS(w.TLSCertFile, w.TLSKeyFile); err != nil && !errors.Is(err, http.ErrServerClosed) {
-			webhookLog.Error(err, "webhook server error")
 			errCh <- err
 		}
 		close(errCh)
@@ -153,7 +169,11 @@ func (w *WebhookIngestor) runServer(ctx context.Context, server *http.Server, ch
 
 	select {
 	case <-ctx.Done():
-	case <-errCh:
+	case err := <-errCh:
+		// A closed channel yields nil: the server stopped without an error.
+		if err != nil {
+			webhookLog.Error(err, "webhook server error")
+		}
 	}
 
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -223,6 +243,23 @@ func (c *deduplicationCache) seen(key string) bool {
 	c.entries[key] = struct{}{}
 	c.order = append(c.order, key)
 	return false
+}
+
+// forget removes a key, so that it counts as unseen again.
+func (c *deduplicationCache) forget(key string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	if _, exists := c.entries[key]; !exists {
+		return
+	}
+	delete(c.entries, key)
+	for i, k := range c.order {
+		if k == key {
+			c.order = append(c.order[:i], c.order[i+1:]...)
+			break
+		}
+	}
 }
 
 // rateLimiter is a simple token bucket rate limiter.

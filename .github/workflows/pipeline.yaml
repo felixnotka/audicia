@@ -21,10 +21,11 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       operator: ${{ steps.filter.outputs.operator }}
+      lint: ${{ steps.filter.outputs.lint }}
       site: ${{ steps.filter.outputs.site }}
     steps:
       - name: Check Out Repo
-        uses: actions/checkout@v6
+        uses: actions/checkout@v7
         with:
           fetch-depth: 0
 
@@ -52,6 +53,13 @@ jobs:
           else
             echo "operator=false" >> "$GITHUB_OUTPUT"
           fi
+          # A change to the lint workflow (a new golangci-lint version, for
+          # one) has to run the checks it defines, but builds no images.
+          if echo "$CHANGED" | grep -qE '^(operator/|deploy/helm/|\.github/workflows/lint-and-test\.yaml$)'; then
+            echo "lint=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "lint=false" >> "$GITHUB_OUTPUT"
+          fi
           if echo "$CHANGED" | grep -qE '^site/'; then
             echo "site=true" >> "$GITHUB_OUTPUT"
           else
@@ -65,7 +73,7 @@ jobs:
 
   lint-and-test:
     needs: [detect-changes]
-    if: needs.detect-changes.outputs.operator == 'true'
+    if: needs.detect-changes.outputs.lint == 'true'
     uses: ./.github/workflows/lint-and-test.yaml
     secrets: inherit
 

@@ -8,7 +8,15 @@
 // therefore reported as separate events and the consumer decides what to count.
 //
 // Nothing is stored on the device – no cookie, no localStorage, no identifier –
-// so the beacon reports a page view and never a visitor across sites.
+// so the beacon reports a page view and never a visitor across sites. A browser
+// that sends Global Privacy Control has said it does not want to be measured,
+// and one driven by automation (navigator.webdriver) is not a reader: neither
+// sends anything.
+//
+// How a page is read is a third event, sent when the page is hidden or left:
+// the time it was visible since the last report and the deepest point scrolled
+// to. Time is reported as a difference, so a page hidden and shown again adds
+// to its reading instead of being counted twice; depth is the maximum so far.
 
 // Three things, because one of them alone is never enough:
 //
@@ -23,10 +31,14 @@
 //      is what a site owner recognises; /termine/6 is not. Public page content,
 //      nothing personal.
 export function beaconScript(route: string): string {
-  const encoded = JSON.stringify(route).replace(/</g, "\\u003c");
+  const encoded = JSON.stringify(route).replaceAll("<", String.raw`\u003c`);
 
   return `(function(){
-var R=${encoded},sent={};
+var N=navigator;if(N.globalPrivacyControl||N.webdriver)return;
+var R=${encoded},sent={},D=0,A=0,S=0;
+function go(q){
+if(window.fetch)fetch(q,{method:'GET',keepalive:true,cache:'no-store'}).catch(function(){});
+else new Image().src=q;}
 function send(i){
 if(sent[i])return;sent[i]=1;
 var q='/_b?p='+encodeURIComponent(R)+'&i='+i;
@@ -36,10 +48,23 @@ var T=(document.title||'').slice(0,120);
 if(T)q+='&t='+encodeURIComponent(T);
 try{var f=document.referrer;if(f){var h=new URL(f).hostname;
 if(h&&h!==location.hostname)q+='&r='+encodeURIComponent(h);}}catch(e){}}
-if(window.fetch)fetch(q,{method:'GET',keepalive:true,cache:'no-store'}).catch(function(){});
-else new Image().src=q;}
-function load(){send(0);}
+go(q);}
+function depth(){
+var M=document.scrollingElement||document.documentElement,H=M.scrollHeight,V=M.clientHeight;
+var d=H>V?Math.round((M.scrollTop+V)/H*100):100;if(d>100)d=100;if(d>D)D=d;}
+function show(){if(!S)S=Date.now();}
+function read(){
+if(S){A+=Date.now()-S;S=0;}
+if(A<=0)return;depth();
+go('/_b?p='+encodeURIComponent(R)+'&i=2&u='+encodeURIComponent(location.pathname)+'&sd='+D+'&e='+A);
+A=0;}
+function load(){send(0);depth();}
 if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',load);else load();
+if(document.visibilityState!=='hidden')show();
+document.addEventListener('visibilitychange',function(){if(document.visibilityState==='hidden')read();else show();});
+addEventListener('pagehide',read);
+addEventListener('pageshow',function(e){if(e.persisted)show();});
+addEventListener('scroll',depth,{passive:true});
 var E=['pointerdown','scroll','keydown','touchstart'];
 function hit(){for(var i=0;i<E.length;i++)removeEventListener(E[i],hit,true);send(1);}
 for(var i=0;i<E.length;i++)addEventListener(E[i],hit,{capture:true,passive:true});

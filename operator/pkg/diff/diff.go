@@ -90,6 +90,11 @@ func Evaluate(observed []audiciav1alpha1.ObservedRule, effective []rbac.ScopedRu
 
 	severity := severityFromScore(score)
 
+	// The effective rules arrive in whatever order the RBAC cache lists them;
+	// sort the lists so an unchanged evaluation serialises identically.
+	sortComplianceRules(excessRules)
+	sortComplianceRules(uncoveredRules)
+
 	return &audiciav1alpha1.ComplianceReport{
 		Score:              score,
 		Severity:           severity,
@@ -287,4 +292,18 @@ func sliceCovers(granted, required []string) bool {
 		}
 	}
 	return true
+}
+
+// sortComplianceRules orders compliance rules by what they grant.
+func sortComplianceRules(rules []audiciav1alpha1.ComplianceRule) {
+	key := func(r audiciav1alpha1.ComplianceRule) string {
+		return strings.Join([]string{
+			r.Namespace,
+			strings.Join(r.NonResourceURLs, ","),
+			strings.Join(r.APIGroups, ","),
+			strings.Join(r.Resources, ","),
+			strings.Join(r.Verbs, ","),
+		}, "|")
+	}
+	sort.SliceStable(rules, func(i, j int) bool { return key(rules[i]) < key(rules[j]) })
 }

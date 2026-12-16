@@ -33,13 +33,14 @@ its own pipeline goroutine.
 Tails a Kubernetes audit log file on disk, reading JSON-encoded audit events
 line by line.
 
-| Behavior                     | Details                                                                                                |
-| ---------------------------- | ------------------------------------------------------------------------------------------------------ |
-| **Continuous tailing**       | Polls the file every 1s for new data after exhausting current content.                                 |
-| **Checkpoint / resume**      | Tracks byte offset in `AudiciaSource.status.fileOffset`. Resumes from last position after pod restart. |
-| **Log rotation detection**   | Compares inode numbers (Linux only via `syscall.Stat_t`). Resets offset to 0 when inode changes.       |
-| **Configurable batch size**  | `spec.checkpoint.batchSize` (default 500). Controls the channel buffer size.                           |
-| **Malformed line tolerance** | Skips lines that don't parse as valid `audit.k8s.io/v1.Event` JSON.                                    |
+| Behavior                     | Details                                                                                                                         |
+| ---------------------------- | ------------------------------------------------------------------------------------------------------------------------------- |
+| **Continuous tailing**       | Reads the file again every 1s from the offset after the last complete line, also after rounds without new data.                 |
+| **Checkpoint / resume**      | Tracks byte offset in `AudiciaSource.status.fileOffset`. Resumes from last position after pod restart.                          |
+| **Log rotation detection**   | Compares inode numbers (Linux only via `syscall.Stat_t`). Resets offset to 0 when inode changes.                                |
+| **Configurable batch size**  | `spec.checkpoint.batchSize` (default 500). Controls the channel buffer size.                                                    |
+| **Malformed line tolerance** | Skips lines that don't parse as valid `audit.k8s.io/v1.Event` JSON, and lines over 1 MiB.                                       |
+| **Partial lines**            | A line without its newline is still being written: it is left unread, and the checkpoint stays before it, until it is complete. |
 
 **CRD configuration:**
 
@@ -61,16 +62,16 @@ pod needs control plane scheduling (nodeSelector, tolerations) and typically
 Receives real-time audit events via an HTTPS endpoint. The kube-apiserver pushes
 events using `--audit-webhook-config-file`.
 
-| Behavior                      | Details                                                                                            |
-| ----------------------------- | -------------------------------------------------------------------------------------------------- |
-| **HTTPS server**              | TLS certificate and key loaded from a mounted Kubernetes Secret at `/etc/audicia/webhook-tls/`.    |
-| **mTLS (optional)**           | When `clientCASecretName` is set, requires and verifies client certificates against the CA bundle. |
-| **Rate limiting**             | Token-bucket rate limiter. `spec.webhook.rateLimitPerSecond` (default 100). Returns HTTP 429.      |
-| **Request body size limit**   | `spec.webhook.maxRequestBodyBytes` (default 1MB). Returns HTTP 413 when exceeded.                  |
-| **Audit event deduplication** | LRU cache (10,000 entries) keyed by `auditID`. Prevents duplicate processing on retries.           |
-| **Backpressure**              | Returns HTTP 429 when the internal event channel (500 buffer) is full.                             |
-| **Graceful shutdown**         | 5-second graceful shutdown on context cancellation.                                                |
-| **POST-only enforcement**     | Rejects non-POST requests with HTTP 405.                                                           |
+| Behavior                      | Details                                                                                                                                                                                                                                                               |
+| ----------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **HTTPS server**              | TLS certificate and key loaded from a mounted Kubernetes Secret at `/etc/audicia/webhook-tls/`.                                                                                                                                                                       |
+| **mTLS (optional)**           | When `clientCASecretName` is set, requires and verifies client certificates against the CA bundle.                                                                                                                                                                    |
+| **Rate limiting**             | Token-bucket rate limiter. `spec.webhook.rateLimitPerSecond` (default 100). Returns HTTP 429.                                                                                                                                                                         |
+| **Request body size limit**   | `spec.webhook.maxRequestBodyBytes` (default 1MB). Returns HTTP 413 when exceeded.                                                                                                                                                                                     |
+| **Audit event deduplication** | LRU cache (10,000 entries) keyed by `auditID`. An event counts as seen once it is on the channel; prevents duplicate processing on retries.                                                                                                                           |
+| **Backpressure**              | When the internal event channel (500 buffer) is full, the request waits for room. Only a request that ends first – the client gives up, or the pipeline stops – is refused with HTTP 429; the event that did not fit is not marked as seen, so the retry delivers it. |
+| **Graceful shutdown**         | 5-second graceful shutdown on context cancellation.                                                                                                                                                                                                                   |
+| **POST-only enforcement**     | Rejects non-POST requests with HTTP 405.                                                                                                                                                                                                                              |
 
 **CRD configuration:**
 
@@ -161,13 +162,13 @@ scheduling.
 
 ### File / Webhook
 
-| Function             | Purpose                                                                                                                        |
-| -------------------- | ------------------------------------------------------------------------------------------------------------------------------ |
-| `readFile`           | File mode entry point. Detects log rotation via inode comparison and resumes from the last checkpoint offset.                  |
-| `pollForData`        | Tail-follow loop with a 1-second tick interval. Re-checks the inode on each poll cycle to detect rotation during idle periods. |
-| `handleAuditRequest` | Webhook mode handler. Enforces POST method, rate limiting, body size limits, JSON parsing, deduplication, and backpressure.    |
-| `seen`               | Bounded FIFO deduplication cache. Prevents duplicate processing when the same audit event is delivered more than once.         |
-| `allow`              | Token-bucket rate limiter. Returns `false` (HTTP 429) when the per-second request threshold is exceeded.                       |
+| Function             | Purpose                                                                                                                                          |
+| -------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `readFile`           | File mode entry point. Detects log rotation via inode comparison and resumes from the last checkpoint offset.                                    |
+| `follow`             | Tail-follow loop with a 1-second tick interval. Reads complete lines from the last offset each round and re-checks the inode to detect rotation. |
+| `handleAuditRequest` | Webhook mode handler. Enforces POST method, rate limiting, body size limits, JSON parsing, deduplication, and backpressure.                      |
+| `seen`               | Bounded FIFO deduplication cache. Prevents duplicate processing when the same audit event is delivered more than once.                           |
+| `allow`              | Token-bucket rate limiter. Returns `false` (HTTP 429) when the per-second request threshold is exceeded.                                         |
 
 ### Cloud
 

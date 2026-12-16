@@ -12,20 +12,6 @@ import (
 	auditv1 "k8s.io/apiserver/pkg/apis/audit/v1"
 )
 
-func TestNewAuditScanner(t *testing.T) {
-	r := strings.NewReader("test line\n")
-	s := newAuditScanner(r)
-	if s == nil {
-		t.Fatal("expected non-nil scanner")
-	}
-	if !s.Scan() {
-		t.Error("expected successful scan")
-	}
-	if s.Text() != "test line" {
-		t.Errorf("got %q, want %q", s.Text(), "test line")
-	}
-}
-
 // validAuditJSON returns a minimal valid audit.k8s.io/v1 Event JSON string.
 // Note: requestReceivedTimestamp and stageTimestamp must use RFC3339Micro format
 // (exactly 6 decimal places) because metav1.MicroTime.UnmarshalJSON requires it.
@@ -39,14 +25,14 @@ func validAuditJSON(auditID, verb, resource, ns string) string {
 		`"requestReceivedTimestamp":"2025-01-01T00:00:00.000000Z","stageTimestamp":"2025-01-01T00:00:01.000000Z"}`
 }
 
-func TestScanAndEmit_ValidEvents(t *testing.T) {
+func TestEmitLines_ValidEvents(t *testing.T) {
 	input := validAuditJSON("aaa", "get", "pods", "default") + "\n" +
 		validAuditJSON("bbb", "list", "services", "kube-system") + "\n"
 
-	scanner := newAuditScanner(strings.NewReader(input))
+	r := newAuditReader(strings.NewReader(input))
 	ch := make(chan auditv1.Event, 10)
 
-	readAny, err := scanAndEmit(context.Background(), scanner, ch)
+	_, readAny, err := emitLines(context.Background(), r, ch)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -67,15 +53,15 @@ func TestScanAndEmit_ValidEvents(t *testing.T) {
 	}
 }
 
-func TestScanAndEmit_MalformedLinesSkipped(t *testing.T) {
+func TestEmitLines_MalformedLinesSkipped(t *testing.T) {
 	input := "not json at all\n" +
 		validAuditJSON("ccc", "get", "pods", "default") + "\n" +
 		"{broken json\n"
 
-	scanner := newAuditScanner(strings.NewReader(input))
+	r := newAuditReader(strings.NewReader(input))
 	ch := make(chan auditv1.Event, 10)
 
-	readAny, err := scanAndEmit(context.Background(), scanner, ch)
+	_, readAny, err := emitLines(context.Background(), r, ch)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -93,11 +79,11 @@ func TestScanAndEmit_MalformedLinesSkipped(t *testing.T) {
 	}
 }
 
-func TestScanAndEmit_EmptyInput(t *testing.T) {
-	scanner := newAuditScanner(strings.NewReader(""))
+func TestEmitLines_EmptyInput(t *testing.T) {
+	r := newAuditReader(strings.NewReader(""))
 	ch := make(chan auditv1.Event, 10)
 
-	readAny, err := scanAndEmit(context.Background(), scanner, ch)
+	_, readAny, err := emitLines(context.Background(), r, ch)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -106,12 +92,12 @@ func TestScanAndEmit_EmptyInput(t *testing.T) {
 	}
 }
 
-func TestScanAndEmit_EmptyLinesIgnored(t *testing.T) {
+func TestEmitLines_EmptyLinesIgnored(t *testing.T) {
 	input := "\n\n" + validAuditJSON("ddd", "get", "pods", "default") + "\n\n"
-	scanner := newAuditScanner(strings.NewReader(input))
+	r := newAuditReader(strings.NewReader(input))
 	ch := make(chan auditv1.Event, 10)
 
-	readAny, err := scanAndEmit(context.Background(), scanner, ch)
+	_, readAny, err := emitLines(context.Background(), r, ch)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -129,7 +115,7 @@ func TestScanAndEmit_EmptyLinesIgnored(t *testing.T) {
 	}
 }
 
-func TestScanAndEmit_ContextCancelled(t *testing.T) {
+func TestEmitLines_ContextCancelled(t *testing.T) {
 	// Build a large input.
 	var sb strings.Builder
 	for i := 0; i < 100; i++ {
@@ -137,12 +123,12 @@ func TestScanAndEmit_ContextCancelled(t *testing.T) {
 		sb.WriteByte('\n')
 	}
 
-	scanner := newAuditScanner(strings.NewReader(sb.String()))
+	r := newAuditReader(strings.NewReader(sb.String()))
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel() // Cancel immediately.
 
 	ch := make(chan auditv1.Event, 1)
-	_, err := scanAndEmit(ctx, scanner, ch)
+	_, _, err := emitLines(ctx, r, ch)
 	if err != nil && err != context.Canceled {
 		t.Errorf("unexpected error: %v", err)
 	}
@@ -329,5 +315,114 @@ func TestFileIngestor_PollDetectsRotation(t *testing.T) {
 
 	cancel()
 	for range ch {
+	}
+}
+
+func appendToFile(t *testing.T, path, data string) {
+	t.Helper()
+	f, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close() //nolint:errcheck // test helper
+	if _, err := f.WriteString(data); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func nextEvent(t *testing.T, ch <-chan auditv1.Event, within time.Duration) (auditv1.Event, bool) {
+	t.Helper()
+	select {
+	case e := <-ch:
+		return e, true
+	case <-time.After(within):
+		return auditv1.Event{}, false
+	}
+}
+
+// Once a poll tick found no new data, the scanner stayed at end of file and
+// no later line was read until the file was rotated.
+func TestFileIngestor_KeepsReadingAfterIdleTick(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "audit.log")
+	writeAuditFile(t, path, []string{validAuditJSON("first", "get", "pods", "default")})
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	ch, _ := NewFileIngestor(path, Position{}, 10).Start(ctx)
+
+	if _, ok := nextEvent(t, ch, 3*time.Second); !ok {
+		t.Fatal("first event not read")
+	}
+	time.Sleep(2500 * time.Millisecond) // at least two idle ticks
+	appendToFile(t, path, validAuditJSON("second", "get", "pods", "default")+"\n")
+
+	e, ok := nextEvent(t, ch, 3*time.Second)
+	if !ok || e.AuditID != "second" {
+		t.Errorf("event appended after an idle tick not read (got %q, read %v)", e.AuditID, ok)
+	}
+}
+
+// A line the apiserver had only half written was parsed as it was, failed as
+// malformed and was skipped, and the checkpoint moved past it.
+func TestFileIngestor_HalfWrittenLineReadWhole(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "audit.log")
+	first := validAuditJSON("first", "get", "pods", "default") + "\n"
+	second := validAuditJSON("second", "list", "pods", "default") + "\n"
+	half := len(second) / 2
+	writeAuditFile(t, path, nil)
+	appendToFile(t, path, first+second[:half])
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	ing := NewFileIngestor(path, Position{}, 10)
+	ch, _ := ing.Start(ctx)
+
+	if _, ok := nextEvent(t, ch, 3*time.Second); !ok {
+		t.Fatal("first event not read")
+	}
+	time.Sleep(1500 * time.Millisecond)
+	if got := ing.Checkpoint().FileOffset; got != int64(len(first)) {
+		t.Errorf("checkpoint = %d, want %d: it must not move into an unfinished line", got, len(first))
+	}
+	appendToFile(t, path, second[half:])
+
+	e, ok := nextEvent(t, ch, 3*time.Second)
+	if !ok || e.AuditID != "second" || e.Verb != "list" {
+		t.Errorf("half-written line not read whole once finished (got %q, read %v)", e.AuditID, ok)
+	}
+}
+
+func TestEmitLines_UnterminatedLineLeftUnread(t *testing.T) {
+	line := validAuditJSON("aaa", "get", "pods", "default") + "\n"
+	r := newAuditReader(strings.NewReader(line + `{"kind":"Ev`))
+	ch := make(chan auditv1.Event, 10)
+
+	consumed, readAny, err := emitLines(context.Background(), r, ch)
+	if err != nil || !readAny {
+		t.Fatalf("emitLines: readAny=%v err=%v", readAny, err)
+	}
+	if consumed != int64(len(line)) {
+		t.Errorf("consumed = %d, want %d (the unfinished line stays unread)", consumed, len(line))
+	}
+	if len(ch) != 1 {
+		t.Errorf("got %d events, want 1", len(ch))
+	}
+}
+
+func TestEmitLines_OverlongLineSkipped(t *testing.T) {
+	long := strings.Repeat("x", maxAuditLineBytes+10) + "\n"
+	valid := validAuditJSON("bbb", "get", "pods", "default") + "\n"
+	r := newAuditReader(strings.NewReader(long + valid))
+	ch := make(chan auditv1.Event, 10)
+
+	consumed, _, err := emitLines(context.Background(), r, ch)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if consumed != int64(len(long)+len(valid)) {
+		t.Errorf("consumed = %d, want %d", consumed, len(long)+len(valid))
+	}
+	if len(ch) != 1 {
+		t.Errorf("got %d events, want 1 (the over-long line skipped)", len(ch))
 	}
 }

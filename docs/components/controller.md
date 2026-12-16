@@ -36,6 +36,17 @@ updated, or deleted, the `Reconcile` function is called:
    one.
 4. Set the `Ready` condition to `PipelineStarting`, then `PipelineRunning`.
 
+### Stopped pipeline
+
+A pipeline can end on its own: the source cannot be built (`SourceInvalid`),
+a filter does not compile (`FilterInvalid`), the ingestor fails to start
+(`IngestorFailed`), or the audit event stream ends (`IngestorStopped`). The
+controller then sets `Ready` to `False` with that reason and a message naming
+the cause, and the next reconcile starts the pipeline again. The delay before
+a restart is 10 seconds and doubles with each consecutive failure, up to 5
+minutes; a pipeline that ran for 5 minutes or more before it stopped starts
+again after 10 seconds. A spec change starts the pipeline at once.
+
 ### Delete
 
 When an `AudiciaSource` is deleted, the pipeline goroutine is cancelled.
@@ -56,8 +67,8 @@ single `select` statement:
    all accumulated data – generates manifests via the
    [Strategy Engine](strategy-engine.md), evaluates compliance via the
    [Compliance Engine](compliance-engine.md), and writes reports to the API.
-3. **Graceful shutdown:** On context cancellation, performs a final flush before
-   the goroutine exits.
+3. **Graceful shutdown:** On context cancellation, or when the ingestor closes
+   its channel, performs a final flush before the goroutine exits.
 
 ---
 

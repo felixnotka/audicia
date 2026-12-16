@@ -7,6 +7,112 @@ Major.Minor, and CI auto-increments the patch on each release to `main`.
 
 ---
 
+## 0.5.3
+
+This release fixes how the operator runs: it wrote every report and policy on
+every flush, kept retrying writes for subjects of deleted namespaces, left a
+pipeline that had stopped stopped, and lost events in webhook and file mode; the
+chart did not let it write its events. Alongside come more than 150 dependency
+updates that had accumulated on `develop` since 0.5.2, the site's privacy policy
+and beacon, and fixes to CI.
+
+### Changed
+
+- **Kubernetes client libraries to 0.37.1** – `k8s.io/api`, `apimachinery`,
+  `apiserver` and `client-go` move from 0.35.2. `kubeVersion` is unchanged at
+  `>=1.32.0-0`; the client libraries support a wider range than the chart
+  declares.
+- **Cloud SDKs and runtime images** – AWS, Azure and GCP ingestor SDKs,
+  `prometheus/client_golang` and `go-logr` updated; the operator image builds on
+  `golang:1.27-alpine` and the site image on `denoland/deno:2.9.7`.
+- **Site rendering stack** – `@deno/gfm` 0.12 with the versions it imports:
+  `marked` 17, KaTeX 0.16 and `marked-gfm-heading-id` 4; `sanitize-html` 2.18.
+  Renovate no longer raises those three on its own – it had moved them past
+  what `@deno/gfm` accepts, and the site image stopped building. Rendered output
+  was compared page by page across blog and docs: heading anchors, code blocks
+  and inline code are unchanged.
+- **Privacy policy on audicia.io** – the sections on hosting, server log files
+  and audience measurement are now the ones every site on the platform shows:
+  hosting with OVH in Limburg (Germany), log files deleted after seven days,
+  records without the IP address deleted after 180 days, and the beacon below.
+
+### Added
+
+- **Page-view beacon on audicia.io** – each page reports to `/_b` on its own
+  host, which the gateway answers itself: a page view when it has loaded (route
+  pattern, path, title and the referring domain), the first interaction, and –
+  when the page is hidden or left – how far it was scrolled and how long it was
+  visible. Nothing is stored on the device: no cookie, no identifier, so no
+  visitor is followed across pages or days. A browser that sends Global Privacy
+  Control, or one driven by automation (`navigator.webdriver`), sends nothing.
+- **A check for the site in CI** – nothing ran `deno task check`, so `site/`
+  could accumulate formatting, lint and type errors indefinitely. It had.
+
+### Fixed
+
+- **Lint failed on every operator change** – golangci-lint 2.15 reported an
+  unchecked error in the webhook server, and the lint job did not run when only
+  its own workflow changed, so the update that brought the new version in passed
+  unseen. The error is handled, and lint now also runs when its workflow or the
+  linter configuration changes.
+- **OpenShift audit log path in the SELinux examples** – the documented path was
+  the Linux auditd log rather than the API server audit log at
+  `/var/log/kube-apiserver/audit.log`.
+- **Chart.yaml declared 0.1.0 / appVersion 0.4.0** – the release pipeline
+  overrides both when it packages, so no published chart was ever wrong, but a
+  local `helm template` or `helm lint` rendered a version that had not been true
+  for several releases.
+- **Type and lint errors across `site/`** – a `types` entry in `deno.json`
+  pointed at a file that has never existed in the repository, which aborted type
+  checking before it reached any source and hid five real errors underneath it.
+- **Every flush rewrote every report and policy** – the operator wrote the
+  status of each report and policy every 30 seconds, changed or not, and
+  ordered rules by when they were last seen, so new activity on an older rule
+  reordered the suggested manifests and marked an unchanged policy `Outdated`.
+  Rules and the compliance rule lists now have a fixed order, and a report or
+  policy is written only when its content changed. `lastProcessedTime` and
+  `compliance.lastEvaluatedTime` now show the last flush that changed the
+  report.
+- **Subjects of deleted namespaces were retried on every flush** – a
+  ServiceAccount whose namespace had been deleted stayed tracked, and every
+  flush tried to write its report and its policy five times each, failing each
+  time. The operator now forgets such a subject; should the namespace return
+  and the subject act again, it is tracked anew. A policy is no longer written
+  when the strategy can express none of the observed rules (for example only
+  cluster-scoped access in `NamespaceStrict` mode) – the API server rejected
+  those on every flush.
+- **A stopped pipeline stayed stopped** – when a pipeline ended on its own
+  (a source that cannot be built, a filter that does not compile, an ingestor
+  that fails or whose stream ends), `Ready` kept its old value and nothing
+  started the pipeline again until the operator restarted. The controller now
+  sets `Ready` to `False` with the reason and restarts the pipeline, waiting
+  10 seconds to 5 minutes between attempts. Events gathered since the last
+  flush are now also written when the ingestor closes its stream.
+- **Change detection judged a push by its last commit alone** – anything changed
+  in an earlier commit of the same push was invisible to it, so an operator
+  change that was not the final commit would skip the tests and the release.
+- **The operator's events were refused** – the operator records events through
+  the `events.k8s.io` API, but the chart's ClusterRole granted only core
+  `events`, so every event (`PipelineStarted`, `CompactionTriggered`) was denied
+  and none ever appeared on an `AudiciaSource`. The E2E suite ran the operator
+  as cluster-admin, which hid the gap; a new E2E test checks the chart's role on
+  its own.
+- **The webhook lost an event of every batch it refused** – when the event
+  channel was full, the webhook answered 429 at once, after part of the batch
+  was already taken, and it had marked the event that did not fit as seen, so
+  the sender's retry skipped it. The webhook now waits for room until the
+  request ends, and marks an event as seen only once it is on the channel; a
+  refused batch delivers each of its events exactly once on the retry.
+- **File mode stopped reading after a quiet second** – once a poll found no
+  new data, the reader stayed at the end of the file and no later line was read
+  until the log was rotated. A line the API server had only half written was
+  also parsed as it was, skipped as malformed, and the checkpoint moved past
+  it. The file ingestor now reads complete lines from the last offset on every
+  poll, and leaves an unfinished line – and the checkpoint – where they are
+  until the line is complete.
+
+---
+
 ## 0.5.2
 
 ### Added

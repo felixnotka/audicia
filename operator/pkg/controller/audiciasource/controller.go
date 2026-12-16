@@ -1,7 +1,10 @@
 package audiciasource
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
+	goerrors "errors"
 	"fmt"
 	"path"
 	"sort"
@@ -37,10 +40,36 @@ import (
 	"github.com/felixnotka/audicia/operator/pkg/strategy"
 )
 
-// pipelineState tracks a running pipeline goroutine for one AudiciaSource.
+// pipelineState tracks the pipeline goroutine for one AudiciaSource.
 type pipelineState struct {
 	cancel     context.CancelFunc
 	generation int64
+	startedAt  time.Time
+
+	// Set once the pipeline has stopped on its own. The entry stays until
+	// retryAt, so that a pipeline that keeps failing is not restarted in a
+	// tight loop.
+	stopped  bool
+	failures int
+	retryAt  time.Time
+}
+
+const (
+	// A pipeline that ran at least this long before it stopped starts again
+	// with the shortest delay.
+	pipelineHealthyAfter = 5 * time.Minute
+	pipelineRetryMin     = 10 * time.Second
+	pipelineRetryMax     = 5 * time.Minute
+)
+
+// pipelineRetryDelay doubles from pipelineRetryMin with every consecutive
+// failure, up to pipelineRetryMax.
+func pipelineRetryDelay(failures int) time.Duration {
+	d := pipelineRetryMin
+	for i := 1; i < failures && d < pipelineRetryMax; i++ {
+		d *= 2
+	}
+	return min(d, pipelineRetryMax)
 }
 
 // Reconciler reconciles AudiciaSource objects.
@@ -91,27 +120,40 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 
 	// Check if pipeline is already running for this source.
 	r.mu.Lock()
-	existing, running := r.pipelines[req.NamespacedName]
-	if running && existing.generation == source.Generation {
-		// Pipeline is running and spec hasn't changed — nothing to do.
-		r.mu.Unlock()
-		return ctrl.Result{}, nil
+	existing, known := r.pipelines[req.NamespacedName]
+	failures := 0
+	if known && existing.generation == source.Generation {
+		if !existing.stopped {
+			// Pipeline is running and spec hasn't changed — nothing to do.
+			r.mu.Unlock()
+			return ctrl.Result{}, nil
+		}
+		// The pipeline stopped on its own: start it again once its delay
+		// has passed.
+		if wait := time.Until(existing.retryAt); wait > 0 {
+			r.mu.Unlock()
+			return ctrl.Result{RequeueAfter: wait}, nil
+		}
+		failures = existing.failures
 	}
 	r.mu.Unlock()
 
 	// Stop existing pipeline if spec changed.
-	if running {
+	if known {
 		r.stopPipeline(req.NamespacedName)
 	}
 
 	// Build and start a new pipeline.
 	pipelineCtx, cancel := context.WithCancel(context.Background())
 
-	r.mu.Lock()
-	r.pipelines[req.NamespacedName] = &pipelineState{
+	ps := &pipelineState{
 		cancel:     cancel,
 		generation: source.Generation,
+		startedAt:  time.Now(),
+		failures:   failures,
 	}
+	r.mu.Lock()
+	r.pipelines[req.NamespacedName] = ps
 	r.mu.Unlock()
 
 	// Set initial condition.
@@ -125,7 +167,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		logger.Error(err, "failed to set starting condition")
 	}
 
-	go r.runPipeline(pipelineCtx, req.NamespacedName, source)
+	go r.runPipeline(pipelineCtx, req.NamespacedName, source, ps)
 
 	logger.Info("pipeline started", "sourceType", source.Spec.SourceType)
 	r.Recorder.Eventf(&source, nil, corev1.EventTypeNormal, "PipelineStarted", "Start",
@@ -144,12 +186,15 @@ func (r *Reconciler) stopPipeline(key types.NamespacedName) {
 }
 
 // runPipeline runs the full ingestion pipeline for a single AudiciaSource.
-func (r *Reconciler) runPipeline(ctx context.Context, key types.NamespacedName, source audiciav1alpha1.AudiciaSource) {
+// When it ends for any reason other than its context being cancelled, it
+// reports why on the source and leaves the restart to the next reconcile.
+func (r *Reconciler) runPipeline(ctx context.Context, key types.NamespacedName, source audiciav1alpha1.AudiciaSource, ps *pipelineState) {
 	logger := ctrl.Log.WithName("pipeline").WithValues("source", key)
 
 	// 1. Create the ingestor based on source type.
 	ing, err := createIngestor(source, logger)
 	if err != nil {
+		r.pipelineStopped(ctx, key, source, ps, "SourceInvalid", err.Error())
 		return
 	}
 
@@ -157,6 +202,7 @@ func (r *Reconciler) runPipeline(ctx context.Context, key types.NamespacedName, 
 	filterChain, err := filter.NewChain(source.Spec.Filters)
 	if err != nil {
 		logger.Error(err, "failed to compile filter chain")
+		r.pipelineStopped(ctx, key, source, ps, "FilterInvalid", err.Error())
 		return
 	}
 
@@ -167,6 +213,7 @@ func (r *Reconciler) runPipeline(ctx context.Context, key types.NamespacedName, 
 	events, err := ing.Start(ctx)
 	if err != nil {
 		logger.Error(err, "failed to start ingestor")
+		r.pipelineStopped(ctx, key, source, ps, "IngestorFailed", err.Error())
 		return
 	}
 
@@ -181,6 +228,43 @@ func (r *Reconciler) runPipeline(ctx context.Context, key types.NamespacedName, 
 
 	// 5. Process events through the pipeline.
 	r.eventLoop(ctx, key, source, engine, filterChain, ing, events)
+	r.pipelineStopped(ctx, key, source, ps, "IngestorStopped", "The audit event stream ended.")
+}
+
+// pipelineStopped records that a pipeline ended on its own and sets Ready to
+// false with the reason. The status change triggers a reconcile, which starts
+// the pipeline again once its retry delay has passed. A pipeline whose
+// context was cancelled was stopped on purpose and is left alone.
+func (r *Reconciler) pipelineStopped(ctx context.Context, key types.NamespacedName, source audiciav1alpha1.AudiciaSource, ps *pipelineState, reason, message string) {
+	if ctx.Err() != nil {
+		return
+	}
+	r.mu.Lock()
+	if r.pipelines[key] != ps {
+		// Replaced by a newer pipeline in the meantime.
+		r.mu.Unlock()
+		return
+	}
+	if time.Since(ps.startedAt) >= pipelineHealthyAfter {
+		ps.failures = 0
+	}
+	ps.failures++
+	delay := pipelineRetryDelay(ps.failures)
+	attempt := ps.failures
+	ps.stopped = true
+	ps.retryAt = time.Now().Add(delay)
+	r.mu.Unlock()
+
+	ctrl.Log.WithName("pipeline").WithValues("source", key).Info("pipeline stopped, restarting later",
+		"reason", reason, "message", message, "retryAfter", delay)
+	r.setSourceCondition(context.Background(), key, metav1.Condition{
+		Type:   "Ready",
+		Status: metav1.ConditionFalse,
+		Reason: reason,
+		Message: fmt.Sprintf("Pipeline stopped: %s Restarting in %s (attempt %d).",
+			strings.TrimSuffix(message, ".")+".", delay, attempt),
+		ObservedGeneration: source.Generation,
+	})
 }
 
 // createIngestor builds the appropriate ingestor for the source type.
@@ -316,8 +400,13 @@ func (r *Reconciler) eventLoop(
 
 		case event, ok := <-events:
 			if !ok {
-				// Channel closed (ingestor stopped).
+				// Channel closed (ingestor stopped). Keep what was gathered
+				// since the last flush.
 				logger.Info("ingestor channel closed")
+				if dirty {
+					r.flushReports(ctx, key, source, engine, aggregators, subjects)
+					r.flushCheckpoint(ctx, key, ing)
+				}
 				return
 			}
 
@@ -425,6 +514,7 @@ func (r *Reconciler) flushReports(
 	for subjectKey, agg := range aggregators {
 		subject := subjects[subjectKey]
 		rules, dropped := compactRules(agg.Rules(), source.Spec.Limits, subject.Name, logger)
+		sortRulesByIdentity(rules)
 
 		if dropped > 0 {
 			r.Recorder.Eventf(&source, nil, corev1.EventTypeWarning, "CompactionTriggered", "Compact",
@@ -433,6 +523,16 @@ func (r *Reconciler) flushReports(
 		}
 
 		if err := r.flushReport(ctx, source, subject, rules, agg.EventsProcessed(), logger); err != nil {
+			if isNamespaceGone(err) {
+				// The subject's namespace was deleted: nothing can be written
+				// for it any more. Forget it; should the namespace come back
+				// and the subject act again, the next event adds it anew.
+				logger.Info("dropping subject, its namespace no longer exists",
+					"subject", subject.Name, "namespace", subject.Namespace)
+				delete(aggregators, subjectKey)
+				delete(subjects, subjectKey)
+				continue
+			}
 			logger.Error(err, "failed to flush report", "subject", subject.Name)
 			metrics.ReconcileErrorsTotal.Inc()
 			r.Recorder.Eventf(&source, nil, corev1.EventTypeWarning, "FlushFailed", "Flush",
@@ -484,6 +584,38 @@ func compactRules(rules []audiciav1alpha1.ObservedRule, limits audiciav1alpha1.L
 	return rules, dropped
 }
 
+// sortRulesByIdentity orders rules by what they grant rather than by when
+// they were last seen, so the report and the generated manifests keep the
+// same order from one flush to the next and only change when a rule does.
+func sortRulesByIdentity(rules []audiciav1alpha1.ObservedRule) {
+	key := func(r audiciav1alpha1.ObservedRule) string {
+		return strings.Join([]string{
+			r.Namespace,
+			strings.Join(r.NonResourceURLs, ","),
+			strings.Join(r.APIGroups, ","),
+			strings.Join(r.Resources, ","),
+			strings.Join(r.Verbs, ","),
+		}, "|")
+	}
+	sort.SliceStable(rules, func(i, j int) bool { return key(rules[i]) < key(rules[j]) })
+}
+
+// reportStatusUnchanged reports whether two report statuses differ only in
+// the time stamps that every flush sets. Comparing the serialised form also
+// discards the sub-second precision that the API server does not keep.
+func reportStatusUnchanged(before, after *audiciav1alpha1.AudiciaReportStatus) bool {
+	a, b := before.DeepCopy(), after.DeepCopy()
+	for _, st := range []*audiciav1alpha1.AudiciaReportStatus{a, b} {
+		st.LastProcessedTime = nil
+		if st.Compliance != nil {
+			st.Compliance.LastEvaluatedTime = metav1.Time{}
+		}
+	}
+	ja, errA := json.Marshal(a)
+	jb, errB := json.Marshal(b)
+	return errA == nil && errB == nil && bytes.Equal(ja, jb)
+}
+
 // flushReport creates/updates a single AudiciaReport for one subject.
 func (r *Reconciler) flushReport(
 	ctx context.Context,
@@ -505,7 +637,7 @@ func (r *Reconciler) flushReport(
 
 	// Track whether the report was newly created and the previous compliance
 	// severity so we can emit events after a successful flush.
-	var created bool
+	var created, written bool
 	var prevSeverity audiciav1alpha1.ComplianceSeverity
 
 	// Create/update spec and status in a single retry loop so that a report
@@ -522,7 +654,12 @@ func (r *Reconciler) flushReport(
 			logger.Info("report spec updated", "report", reportName, "result", result)
 		}
 		prevSeverity = currentSeverity(report)
+		before := report.Status.DeepCopy()
 		r.populateReportStatus(ctx, report, subject, rules, eventsProcessed, logger)
+		written = created || !reportStatusUnchanged(before, &report.Status)
+		if !written {
+			return nil
+		}
 		return r.Status().Update(ctx, report)
 	})
 	if err != nil {
@@ -531,9 +668,11 @@ func (r *Reconciler) flushReport(
 
 	r.emitReportEvents(report, subject, created, prevSeverity)
 
-	metrics.ReportsUpdatedTotal.Inc()
 	metrics.ReportRulesCount.WithLabelValues(reportName).Set(float64(len(rules)))
-	metrics.RulesGeneratedTotal.Add(float64(len(rules)))
+	if written {
+		metrics.ReportsUpdatedTotal.Inc()
+		metrics.RulesGeneratedTotal.Add(float64(len(rules)))
+	}
 	return nil
 }
 
@@ -555,6 +694,13 @@ func (r *Reconciler) flushPolicy(
 	if err != nil {
 		return fmt.Errorf("generating manifests: %w", err)
 	}
+	if len(manifests) == 0 {
+		// Nothing the strategy can express, for example only cluster-scoped
+		// access in NamespaceStrict mode. A policy needs at least one
+		// manifest, and the API server rejects one without.
+		logger.V(1).Info("no manifests to suggest, skipping policy", "subject", subject.Name)
+		return nil
+	}
 
 	policyName := fmt.Sprintf("policy-%s", sanitizeName(subject.Name))
 	policyNamespace := reportNamespaceFor(source, subject)
@@ -566,6 +712,7 @@ func (r *Reconciler) flushPolicy(
 		},
 	}
 
+	var written bool
 	err = retry.OnError(retry.DefaultRetry, retryOnConflictOrNotFound, func() error {
 		result, createErr := controllerutil.CreateOrUpdate(ctx, r.Client, policy, func() error {
 			return r.applyPolicySpec(source, policy, subject, policyNamespace, manifests)
@@ -576,15 +723,24 @@ func (r *Reconciler) flushPolicy(
 		if result != controllerutil.OperationResultNone {
 			logger.Info("policy updated", "policy", policyName, "result", result)
 		}
-		policy.Status.State = determinePolicyState(result, policy.Status.State)
-		policy.Status.RuleCount = int32(len(rules))
+		state := determinePolicyState(result, policy.Status.State)
+		ruleCount := int32(len(rules))
+		written = result != controllerutil.OperationResultNone ||
+			policy.Status.State != state || policy.Status.RuleCount != ruleCount
+		if !written {
+			return nil
+		}
+		policy.Status.State = state
+		policy.Status.RuleCount = ruleCount
 		return r.Status().Update(ctx, policy)
 	})
 	if err != nil {
 		return fmt.Errorf("flush policy %s: %w", policyName, err)
 	}
 
-	metrics.PoliciesUpdatedTotal.Inc()
+	if written {
+		metrics.PoliciesUpdatedTotal.Inc()
+	}
 	return nil
 }
 
@@ -633,9 +789,21 @@ func reportNamespaceFor(source audiciav1alpha1.AudiciaSource, subject audiciav1a
 	return source.Namespace
 }
 
-// retryOnConflictOrNotFound returns true for retriable errors.
+// retryOnConflictOrNotFound returns true for retriable errors. A missing
+// namespace is not one: retrying cannot bring it back.
 func retryOnConflictOrNotFound(err error) bool {
-	return errors.IsConflict(err) || errors.IsNotFound(err)
+	return errors.IsConflict(err) || (errors.IsNotFound(err) && !isNamespaceGone(err))
+}
+
+// isNamespaceGone reports whether err is the API server refusing a write
+// because the target namespace does not exist.
+func isNamespaceGone(err error) bool {
+	var status errors.APIStatus
+	if !errors.IsNotFound(err) || !goerrors.As(err, &status) {
+		return false
+	}
+	details := status.Status().Details
+	return details != nil && details.Kind == "namespaces"
 }
 
 // applyReportSpec sets the owner reference and subject on the report.
