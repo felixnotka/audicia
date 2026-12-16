@@ -47,6 +47,13 @@ Major.Minor, and CI auto-increments the patch on each release to `main`.
   whose `deniedCount` equals its `count` was only ever denied, so the policy
   would grant access the subject does not hold today.
 
+### Changed
+
+- **Dependency updates come as one weekly pull request** – Renovate groups all
+  minor, patch and digest updates into a single pull request on Monday
+  mornings instead of one per group whenever an update appears. Major updates
+  still come one by one.
+
 ### Fixed
 
 - **Grants through groups were not resolved** – a binding to a group the
