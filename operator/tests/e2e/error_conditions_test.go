@@ -15,7 +15,7 @@ import (
 
 // TestErrorCondition_BadFilterRegex verifies that the operator handles an
 // AudiciaSource with an invalid regex in the filter chain gracefully: no crash,
-// PipelineStarting condition is set, and no reports are produced.
+// Ready is False with reason FilterInvalid, and no reports are produced.
 func TestErrorCondition_BadFilterRegex(t *testing.T) {
 	ctx := context.Background()
 	suffix := uniqueSuffix()
@@ -33,14 +33,12 @@ func TestErrorCondition_BadFilterRegex(t *testing.T) {
 	}
 	createAudiciaSource(ctx, t, "bad-filter-source", ns, spec)
 
-	// Wait for the operator to reconcile and set the initial condition.
+	// The pipeline starts, fails on the regex and reports why.
 	src := waitForSource(ctx, t, "bad-filter-source", ns, func(s *audiciav1alpha1.AudiciaSource) bool {
-		return len(s.Status.Conditions) > 0
+		c := meta.FindStatusCondition(s.Status.Conditions, "Ready")
+		return c != nil && c.Reason == "FilterInvalid"
 	}, 30*time.Second)
-
-	// Pipeline should have started (condition set) but failed due to bad regex.
-	// The Ready condition should be PipelineStarting (pipeline goroutine failed silently).
-	assertCondition(t, src.Status.Conditions, "Ready", "PipelineStarting", metav1.ConditionFalse)
+	assertCondition(t, src.Status.Conditions, "Ready", "FilterInvalid", metav1.ConditionFalse)
 
 	// Verify no reports were created (pipeline never reached processing).
 	reports := listPolicyReports(ctx, t, ns)
