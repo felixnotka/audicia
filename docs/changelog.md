@@ -168,6 +168,13 @@ dependency and tooling release: 124 dependency updates that had accumulated on
 
 ### Fixed
 
+- **File mode stopped reading after a quiet second** – once a poll found no
+  new data, the reader stayed at the end of the file and no later line was read
+  until the log was rotated. A line the API server had only half written was
+  also parsed as it was, skipped as malformed, and the checkpoint moved past
+  it. The file ingestor now reads complete lines from the last offset on every
+  poll, and leaves an unfinished line – and the checkpoint – where they are
+  until the line is complete.
 - **Report flush race condition** – the two-phase report write (create spec,
   then update status) could fail with "not found" if the report was deleted
   between phases. Both phases now run inside a single retry loop so the report
