@@ -102,7 +102,8 @@ cloud-level compromise.
 **Attack:** An attacker floods the webhook endpoint.
 
 **Mitigations:** Rate limiting, request size limits, NetworkPolicy, backpressure
-(429 when saturated).
+(a request waits while the event channel is full and is refused with 429 when it
+ends first; the rate limit bounds how many requests can wait at once).
 
 ## Security Design Principles
 

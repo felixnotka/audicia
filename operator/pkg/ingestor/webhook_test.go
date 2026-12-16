@@ -11,6 +11,7 @@ import (
 	"crypto/x509/pkix"
 	"encoding/json"
 	"encoding/pem"
+	"fmt"
 	"math/big"
 	"net/http"
 	"net/http/httptest"
@@ -19,6 +20,7 @@ import (
 	"time"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 	auditv1 "k8s.io/apiserver/pkg/apis/audit/v1"
 )
 
@@ -238,31 +240,89 @@ func TestHandleAuditRequest_RateLimited(t *testing.T) {
 	}
 }
 
-func TestHandleAuditRequest_ChannelFull(t *testing.T) {
-	w := &WebhookIngestor{MaxRequestBodyBytes: 1048576}
-	ch := make(chan auditv1.Event, 1) // Only room for 1 event.
-	dedup := newDeduplicationCache(100)
-	limiter := newRateLimiter(100)
-
-	handler := w.handleAuditRequest(ch, dedup, limiter)
-
-	// Send 3 events — channel can only hold 1, so eventually the handler
-	// should return 429 when it cannot send.
-	eventList := auditv1.EventList{
-		Items: []auditv1.Event{
-			{AuditID: "cf-1", Verb: "get"},
-			{AuditID: "cf-2", Verb: "list"},
-			{AuditID: "cf-3", Verb: "create"},
-		},
+func postEvents(handler http.HandlerFunc, ctx context.Context, ids ...string) int {
+	list := auditv1.EventList{}
+	for _, id := range ids {
+		list.Items = append(list.Items, auditv1.Event{AuditID: types.UID(id), Verb: "get"})
 	}
-	body, _ := json.Marshal(eventList)
-
-	req := httptest.NewRequest(http.MethodPost, "/", bytes.NewReader(body))
+	body, _ := json.Marshal(list)
+	req := httptest.NewRequest(http.MethodPost, "/", bytes.NewReader(body)).WithContext(ctx)
 	rr := httptest.NewRecorder()
 	handler(rr, req)
+	return rr.Code
+}
 
-	if rr.Code != http.StatusTooManyRequests {
-		t.Errorf("status = %d, want %d (channel full)", rr.Code, http.StatusTooManyRequests)
+// A full channel used to refuse the batch at once with 429, after the events
+// before it were already taken. The handler now waits for room.
+func TestHandleAuditRequest_ChannelFullWaitsForRoom(t *testing.T) {
+	w := &WebhookIngestor{MaxRequestBodyBytes: 1048576}
+	ch := make(chan auditv1.Event, 1) // Only room for 1 event.
+	handler := w.handleAuditRequest(ch, newDeduplicationCache(100), newRateLimiter(100))
+
+	got := make(chan []string)
+	go func() {
+		var ids []string
+		for len(ids) < 3 {
+			time.Sleep(20 * time.Millisecond) // a slow pipeline
+			ids = append(ids, string((<-ch).AuditID))
+		}
+		got <- ids
+	}()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if code := postEvents(handler, ctx, "cf-1", "cf-2", "cf-3"); code != http.StatusOK {
+		t.Errorf("status = %d, want %d: a full channel must be waited for", code, http.StatusOK)
+	}
+	select {
+	case ids := <-got:
+		if fmt.Sprint(ids) != "[cf-1 cf-2 cf-3]" {
+			t.Errorf("delivered %v, want [cf-1 cf-2 cf-3]", ids)
+		}
+	case <-time.After(5 * time.Second):
+		t.Error("not all events of the batch reached the channel")
+	}
+}
+
+// When the request ends before there is room, the batch is refused. The
+// event that did not fit used to be marked as seen already, so the retry
+// skipped it and it was lost.
+func TestHandleAuditRequest_RefusedBatchRetryDeliversEachEventOnce(t *testing.T) {
+	w := &WebhookIngestor{MaxRequestBodyBytes: 1048576}
+	ch := make(chan auditv1.Event, 2)
+	handler := w.handleAuditRequest(ch, newDeduplicationCache(100), newRateLimiter(100))
+
+	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+	if code := postEvents(handler, ctx, "a", "b", "c", "d"); code != http.StatusTooManyRequests {
+		t.Fatalf("first attempt: status = %d, want %d", code, http.StatusTooManyRequests)
+	}
+	delivered := []string{string((<-ch).AuditID), string((<-ch).AuditID)}
+
+	if code := postEvents(handler, context.Background(), "a", "b", "c", "d"); code != http.StatusOK {
+		t.Fatalf("retry: status = %d, want %d", code, http.StatusOK)
+	}
+	close(ch)
+	for e := range ch {
+		delivered = append(delivered, string(e.AuditID))
+	}
+	if fmt.Sprint(delivered) != "[a b c d]" {
+		t.Errorf("delivered %v, want [a b c d]", delivered)
+	}
+}
+
+func TestDeduplicationCache_Forget(t *testing.T) {
+	c := newDeduplicationCache(2)
+	c.seen("a")
+	c.seen("b")
+	c.forget("a")
+	if c.seen("a") {
+		t.Error("a forgotten key still counts as seen")
+	}
+	// "a" was added again after "b"; the next new key evicts "b".
+	c.seen("c")
+	if !c.seen("a") {
+		t.Error("eviction dropped the newest key instead of the oldest")
 	}
 }
 
