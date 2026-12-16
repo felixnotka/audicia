@@ -34,8 +34,9 @@ rules:
     resources: ["clusterroles", "clusterrolebindings", "roles", "rolebindings"]
     verbs: ["get", "list", "watch"]
 
-  # Events: emit Kubernetes events on resources
-  - apiGroups: [""]
+  # Events: the operator's recorder (mgr.GetEventRecorder) writes through
+  # the events.k8s.io API; core events stay for recorders on core/v1.
+  - apiGroups: ["", "events.k8s.io"]
     resources: ["events"]
     verbs: ["create", "patch"]
 
