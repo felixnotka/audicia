@@ -19,3 +19,8 @@ max_line_length = 100
 [*.md]
 trim_trailing_whitespace = false
 max_line_length = off
+
+# Shared with every site on the platform and copied unchanged, so it keeps the
+# width it is written at instead of being reflowed here.
+[components/PrivacyPlatformSections.tsx]
+max_line_length = 80
