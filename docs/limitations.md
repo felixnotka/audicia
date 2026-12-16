@@ -6,19 +6,18 @@ Current limitations of Audicia, organized by area.
 
 ## RBAC Resolution
 
-| Limitation                  | Impact                                                                                                                                                       |
-| --------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| **Aggregated ClusterRoles** | The RBAC resolver does NOT follow label-selector-based aggregation. Permissions from aggregated roles may appear as "uncovered" in compliance reports.       |
-| **Group membership**        | Audit events carry the username, not the group. Group-based compliance requires matching group bindings by name – group-to-binding attribution is ambiguous. |
+| Limitation         | Impact                                                                                                                                                                                                                                                                                                                                                         |
+| ------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Group bindings** | Bindings to a Group are not resolved for a user or ServiceAccount, although audit events carry the groups (`user.groups`). Access that comes through a group – `system:authenticated`, `system:serviceaccounts` or an identity provider group – shows neither as used nor as excess, and a user whose grants all come through groups gets no compliance block. |
 
 ---
 
 ## Policy Generation
 
-| Limitation                   | Impact                                                                                                                                           |
-| ---------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------ |
-| **ResourceNames**            | The `resourceNames: Explicit` option is defined in the CRD but not yet wired in the strategy engine output. Only `Omit` (default) is functional. |
-| **Group subject extraction** | Audit events carry the username in `event.User.Username`, not the group. Group-based policy reports require a different input mechanism.         |
+| Limitation         | Impact                                                                                                                                                                       |
+| ------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **ResourceNames**  | The `resourceNames: Explicit` option is defined in the CRD but not yet wired in the strategy engine output. Only `Omit` (default) is functional.                             |
+| **Group subjects** | Reports and policies are made per user or ServiceAccount. Access that came through a group is attributed to the user who used it; no report or policy is made for the group. |
 
 ---
 

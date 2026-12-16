@@ -9,36 +9,52 @@ Major.Minor, and CI auto-increments the patch on each release to `main`.
 
 ## 0.5.3
 
-The operator itself carries no functional change in this release. It is a
-dependency and tooling release: 124 dependency updates that had accumulated on
-`develop` since 0.5.2, plus the documentation and site work done alongside them.
+This release fixes how the operator runs: it wrote every report and policy on
+every flush, kept retrying writes for subjects of deleted namespaces, left a
+pipeline that had stopped stopped, and lost events in webhook and file mode; the
+chart did not let it write its events. Alongside come more than 150 dependency
+updates that had accumulated on `develop` since 0.5.2, the site's privacy policy
+and beacon, and fixes to CI.
 
 ### Changed
 
-- **Kubernetes client libraries to 0.36.4** – `k8s.io/api`, `apimachinery`,
+- **Kubernetes client libraries to 0.37.1** – `k8s.io/api`, `apimachinery`,
   `apiserver` and `client-go` move from 0.35.2. `kubeVersion` is unchanged at
   `>=1.32.0-0`; the client libraries support a wider range than the chart
   declares.
 - **Cloud SDKs and runtime images** – AWS, Azure and GCP ingestor SDKs,
   `prometheus/client_golang` and `go-logr` updated; the operator image builds on
-  `golang:1.27-alpine` and the site image on `denoland/deno:2.9.5`.
-- **Site rendering stack** – `@deno/gfm` 0.12, `marked` 18, KaTeX 0.18 and
-  `sanitize-html` 2.17.7. Rendered output was compared page by page across blog
-  and docs: heading anchors, code blocks and inline code are unchanged.
+  `golang:1.27-alpine` and the site image on `denoland/deno:2.9.7`.
+- **Site rendering stack** – `@deno/gfm` 0.12 with the versions it imports:
+  `marked` 17, KaTeX 0.16 and `marked-gfm-heading-id` 4; `sanitize-html` 2.18.
+  Renovate no longer raises those three on its own – it had moved them past
+  what `@deno/gfm` accepts, and the site image stopped building. Rendered output
+  was compared page by page across blog and docs: heading anchors, code blocks
+  and inline code are unchanged.
+- **Privacy policy on audicia.io** – the sections on hosting, server log files
+  and audience measurement are now the ones every site on the platform shows:
+  hosting with OVH in Limburg (Germany), log files deleted after seven days,
+  records without the IP address deleted after 180 days, and the beacon below.
 
 ### Added
 
-- **Page-view beacon on audicia.io** – the site reports a page view to the
-  platform gateway, which answers it and records it in the ingress access log.
-  It reports the route pattern rather than the resolved path, so a blog is one
-  line in a report rather than one per article, and it stores nothing on the
-  device: no cookie, no identifier, and therefore no visitor tracked across
-  sites.
+- **Page-view beacon on audicia.io** – each page reports to `/_b` on its own
+  host, which the gateway answers itself: a page view when it has loaded (route
+  pattern, path, title and the referring domain), the first interaction, and –
+  when the page is hidden or left – how far it was scrolled and how long it was
+  visible. Nothing is stored on the device: no cookie, no identifier, so no
+  visitor is followed across pages or days. A browser that sends Global Privacy
+  Control, or one driven by automation (`navigator.webdriver`), sends nothing.
 - **A check for the site in CI** – nothing ran `deno task check`, so `site/`
   could accumulate formatting, lint and type errors indefinitely. It had.
 
 ### Fixed
 
+- **Lint failed on every operator change** – golangci-lint 2.15 reported an
+  unchecked error in the webhook server, and the lint job did not run when only
+  its own workflow changed, so the update that brought the new version in passed
+  unseen. The error is handled, and lint now also runs when its workflow or the
+  linter configuration changes.
 - **OpenShift audit log path in the SELinux examples** – the documented path was
   the Linux auditd log rather than the API server audit log at
   `/var/log/kube-apiserver/audit.log`.
@@ -81,6 +97,19 @@ dependency and tooling release: 124 dependency updates that had accumulated on
   and none ever appeared on an `AudiciaSource`. The E2E suite ran the operator
   as cluster-admin, which hid the gap; a new E2E test checks the chart's role on
   its own.
+- **The webhook lost an event of every batch it refused** – when the event
+  channel was full, the webhook answered 429 at once, after part of the batch
+  was already taken, and it had marked the event that did not fit as seen, so
+  the sender's retry skipped it. The webhook now waits for room until the
+  request ends, and marks an event as seen only once it is on the channel; a
+  refused batch delivers each of its events exactly once on the retry.
+- **File mode stopped reading after a quiet second** – once a poll found no
+  new data, the reader stayed at the end of the file and no later line was read
+  until the log was rotated. A line the API server had only half written was
+  also parsed as it was, skipped as malformed, and the checkpoint moved past
+  it. The file ingestor now reads complete lines from the last offset on every
+  poll, and leaves an unfinished line – and the checkpoint – where they are
+  until the line is complete.
 
 ---
 
@@ -114,12 +143,6 @@ dependency and tooling release: 124 dependency updates that had accumulated on
 
 ### Fixed
 
-- **The webhook lost an event of every batch it refused** – when the event
-  channel was full, the webhook answered 429 at once, after part of the batch
-  was already taken, and it had marked the event that did not fit as seen, so
-  the sender's retry skipped it. The webhook now waits for room until the
-  request ends, and marks an event as seen only once it is on the channel; a
-  refused batch delivers each of its events exactly once on the retry.
 - **Site logging noise** – static asset requests (fonts, CSS, JS, favicon,
   og-image) are no longer logged, reducing log volume while keeping page
   requests and `charts.audicia.io` downloads visible.
@@ -168,13 +191,6 @@ dependency and tooling release: 124 dependency updates that had accumulated on
 
 ### Fixed
 
-- **File mode stopped reading after a quiet second** – once a poll found no
-  new data, the reader stayed at the end of the file and no later line was read
-  until the log was rotated. A line the API server had only half written was
-  also parsed as it was, skipped as malformed, and the checkpoint moved past
-  it. The file ingestor now reads complete lines from the last offset on every
-  poll, and leaves an unfinished line – and the checkpoint – where they are
-  until the line is complete.
 - **Report flush race condition** – the two-phase report write (create spec,
   then update status) could fail with "not found" if the report was deleted
   between phases. Both phases now run inside a single retry loop so the report
