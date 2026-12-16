@@ -40,10 +40,36 @@ import (
 	"github.com/felixnotka/audicia/operator/pkg/strategy"
 )
 
-// pipelineState tracks a running pipeline goroutine for one AudiciaSource.
+// pipelineState tracks the pipeline goroutine for one AudiciaSource.
 type pipelineState struct {
 	cancel     context.CancelFunc
 	generation int64
+	startedAt  time.Time
+
+	// Set once the pipeline has stopped on its own. The entry stays until
+	// retryAt, so that a pipeline that keeps failing is not restarted in a
+	// tight loop.
+	stopped  bool
+	failures int
+	retryAt  time.Time
+}
+
+const (
+	// A pipeline that ran at least this long before it stopped starts again
+	// with the shortest delay.
+	pipelineHealthyAfter = 5 * time.Minute
+	pipelineRetryMin     = 10 * time.Second
+	pipelineRetryMax     = 5 * time.Minute
+)
+
+// pipelineRetryDelay doubles from pipelineRetryMin with every consecutive
+// failure, up to pipelineRetryMax.
+func pipelineRetryDelay(failures int) time.Duration {
+	d := pipelineRetryMin
+	for i := 1; i < failures && d < pipelineRetryMax; i++ {
+		d *= 2
+	}
+	return min(d, pipelineRetryMax)
 }
 
 // Reconciler reconciles AudiciaSource objects.
@@ -94,27 +120,40 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 
 	// Check if pipeline is already running for this source.
 	r.mu.Lock()
-	existing, running := r.pipelines[req.NamespacedName]
-	if running && existing.generation == source.Generation {
-		// Pipeline is running and spec hasn't changed — nothing to do.
-		r.mu.Unlock()
-		return ctrl.Result{}, nil
+	existing, known := r.pipelines[req.NamespacedName]
+	failures := 0
+	if known && existing.generation == source.Generation {
+		if !existing.stopped {
+			// Pipeline is running and spec hasn't changed — nothing to do.
+			r.mu.Unlock()
+			return ctrl.Result{}, nil
+		}
+		// The pipeline stopped on its own: start it again once its delay
+		// has passed.
+		if wait := time.Until(existing.retryAt); wait > 0 {
+			r.mu.Unlock()
+			return ctrl.Result{RequeueAfter: wait}, nil
+		}
+		failures = existing.failures
 	}
 	r.mu.Unlock()
 
 	// Stop existing pipeline if spec changed.
-	if running {
+	if known {
 		r.stopPipeline(req.NamespacedName)
 	}
 
 	// Build and start a new pipeline.
 	pipelineCtx, cancel := context.WithCancel(context.Background())
 
-	r.mu.Lock()
-	r.pipelines[req.NamespacedName] = &pipelineState{
+	ps := &pipelineState{
 		cancel:     cancel,
 		generation: source.Generation,
+		startedAt:  time.Now(),
+		failures:   failures,
 	}
+	r.mu.Lock()
+	r.pipelines[req.NamespacedName] = ps
 	r.mu.Unlock()
 
 	// Set initial condition.
@@ -128,7 +167,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		logger.Error(err, "failed to set starting condition")
 	}
 
-	go r.runPipeline(pipelineCtx, req.NamespacedName, source)
+	go r.runPipeline(pipelineCtx, req.NamespacedName, source, ps)
 
 	logger.Info("pipeline started", "sourceType", source.Spec.SourceType)
 	r.Recorder.Eventf(&source, nil, corev1.EventTypeNormal, "PipelineStarted", "Start",
@@ -147,12 +186,15 @@ func (r *Reconciler) stopPipeline(key types.NamespacedName) {
 }
 
 // runPipeline runs the full ingestion pipeline for a single AudiciaSource.
-func (r *Reconciler) runPipeline(ctx context.Context, key types.NamespacedName, source audiciav1alpha1.AudiciaSource) {
+// When it ends for any reason other than its context being cancelled, it
+// reports why on the source and leaves the restart to the next reconcile.
+func (r *Reconciler) runPipeline(ctx context.Context, key types.NamespacedName, source audiciav1alpha1.AudiciaSource, ps *pipelineState) {
 	logger := ctrl.Log.WithName("pipeline").WithValues("source", key)
 
 	// 1. Create the ingestor based on source type.
 	ing, err := createIngestor(source, logger)
 	if err != nil {
+		r.pipelineStopped(ctx, key, source, ps, "SourceInvalid", err.Error())
 		return
 	}
 
@@ -160,6 +202,7 @@ func (r *Reconciler) runPipeline(ctx context.Context, key types.NamespacedName, 
 	filterChain, err := filter.NewChain(source.Spec.Filters)
 	if err != nil {
 		logger.Error(err, "failed to compile filter chain")
+		r.pipelineStopped(ctx, key, source, ps, "FilterInvalid", err.Error())
 		return
 	}
 
@@ -170,6 +213,7 @@ func (r *Reconciler) runPipeline(ctx context.Context, key types.NamespacedName, 
 	events, err := ing.Start(ctx)
 	if err != nil {
 		logger.Error(err, "failed to start ingestor")
+		r.pipelineStopped(ctx, key, source, ps, "IngestorFailed", err.Error())
 		return
 	}
 
@@ -184,6 +228,43 @@ func (r *Reconciler) runPipeline(ctx context.Context, key types.NamespacedName, 
 
 	// 5. Process events through the pipeline.
 	r.eventLoop(ctx, key, source, engine, filterChain, ing, events)
+	r.pipelineStopped(ctx, key, source, ps, "IngestorStopped", "The audit event stream ended.")
+}
+
+// pipelineStopped records that a pipeline ended on its own and sets Ready to
+// false with the reason. The status change triggers a reconcile, which starts
+// the pipeline again once its retry delay has passed. A pipeline whose
+// context was cancelled was stopped on purpose and is left alone.
+func (r *Reconciler) pipelineStopped(ctx context.Context, key types.NamespacedName, source audiciav1alpha1.AudiciaSource, ps *pipelineState, reason, message string) {
+	if ctx.Err() != nil {
+		return
+	}
+	r.mu.Lock()
+	if r.pipelines[key] != ps {
+		// Replaced by a newer pipeline in the meantime.
+		r.mu.Unlock()
+		return
+	}
+	if time.Since(ps.startedAt) >= pipelineHealthyAfter {
+		ps.failures = 0
+	}
+	ps.failures++
+	delay := pipelineRetryDelay(ps.failures)
+	attempt := ps.failures
+	ps.stopped = true
+	ps.retryAt = time.Now().Add(delay)
+	r.mu.Unlock()
+
+	ctrl.Log.WithName("pipeline").WithValues("source", key).Info("pipeline stopped, restarting later",
+		"reason", reason, "message", message, "retryAfter", delay)
+	r.setSourceCondition(context.Background(), key, metav1.Condition{
+		Type:   "Ready",
+		Status: metav1.ConditionFalse,
+		Reason: reason,
+		Message: fmt.Sprintf("Pipeline stopped: %s Restarting in %s (attempt %d).",
+			strings.TrimSuffix(message, ".")+".", delay, attempt),
+		ObservedGeneration: source.Generation,
+	})
 }
 
 // createIngestor builds the appropriate ingestor for the source type.
@@ -319,8 +400,13 @@ func (r *Reconciler) eventLoop(
 
 		case event, ok := <-events:
 			if !ok {
-				// Channel closed (ingestor stopped).
+				// Channel closed (ingestor stopped). Keep what was gathered
+				// since the last flush.
 				logger.Info("ingestor channel closed")
+				if dirty {
+					r.flushReports(ctx, key, source, engine, aggregators, subjects)
+					r.flushCheckpoint(ctx, key, ing)
+				}
 				return
 			}
 

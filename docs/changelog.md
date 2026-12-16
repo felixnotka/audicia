@@ -65,6 +65,13 @@ dependency and tooling release: 124 dependency updates that had accumulated on
   when the strategy can express none of the observed rules (for example only
   cluster-scoped access in `NamespaceStrict` mode) – the API server rejected
   those on every flush.
+- **A stopped pipeline stayed stopped** – when a pipeline ended on its own
+  (a source that cannot be built, a filter that does not compile, an ingestor
+  that fails or whose stream ends), `Ready` kept its old value and nothing
+  started the pipeline again until the operator restarted. The controller now
+  sets `Ready` to `False` with the reason and restarts the pipeline, waiting
+  10 seconds to 5 minutes between attempts. Events gathered since the last
+  flush are now also written when the ingestor closes its stream.
 - **Change detection judged a push by its last commit alone** – anything changed
   in an earlier commit of the same push was invisible to it, so an operator
   change that was not the final commit would skip the tests and the release.
