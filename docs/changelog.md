@@ -114,6 +114,12 @@ dependency and tooling release: 124 dependency updates that had accumulated on
 
 ### Fixed
 
+- **The webhook lost an event of every batch it refused** – when the event
+  channel was full, the webhook answered 429 at once, after part of the batch
+  was already taken, and it had marked the event that did not fit as seen, so
+  the sender's retry skipped it. The webhook now waits for room until the
+  request ends, and marks an event as seen only once it is on the channel; a
+  refused batch delivers each of its events exactly once on the retry.
 - **Site logging noise** – static asset requests (fonts, CSS, JS, favicon,
   og-image) are no longer logged, reducing log volume while keeping page
   requests and `charts.audicia.io` downloads visible.

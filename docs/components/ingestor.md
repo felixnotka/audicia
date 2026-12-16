@@ -61,16 +61,16 @@ pod needs control plane scheduling (nodeSelector, tolerations) and typically
 Receives real-time audit events via an HTTPS endpoint. The kube-apiserver pushes
 events using `--audit-webhook-config-file`.
 
-| Behavior                      | Details                                                                                            |
-| ----------------------------- | -------------------------------------------------------------------------------------------------- |
-| **HTTPS server**              | TLS certificate and key loaded from a mounted Kubernetes Secret at `/etc/audicia/webhook-tls/`.    |
-| **mTLS (optional)**           | When `clientCASecretName` is set, requires and verifies client certificates against the CA bundle. |
-| **Rate limiting**             | Token-bucket rate limiter. `spec.webhook.rateLimitPerSecond` (default 100). Returns HTTP 429.      |
-| **Request body size limit**   | `spec.webhook.maxRequestBodyBytes` (default 1MB). Returns HTTP 413 when exceeded.                  |
-| **Audit event deduplication** | LRU cache (10,000 entries) keyed by `auditID`. Prevents duplicate processing on retries.           |
-| **Backpressure**              | Returns HTTP 429 when the internal event channel (500 buffer) is full.                             |
-| **Graceful shutdown**         | 5-second graceful shutdown on context cancellation.                                                |
-| **POST-only enforcement**     | Rejects non-POST requests with HTTP 405.                                                           |
+| Behavior                      | Details                                                                                                                                                                                                                                                               |
+| ----------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **HTTPS server**              | TLS certificate and key loaded from a mounted Kubernetes Secret at `/etc/audicia/webhook-tls/`.                                                                                                                                                                       |
+| **mTLS (optional)**           | When `clientCASecretName` is set, requires and verifies client certificates against the CA bundle.                                                                                                                                                                    |
+| **Rate limiting**             | Token-bucket rate limiter. `spec.webhook.rateLimitPerSecond` (default 100). Returns HTTP 429.                                                                                                                                                                         |
+| **Request body size limit**   | `spec.webhook.maxRequestBodyBytes` (default 1MB). Returns HTTP 413 when exceeded.                                                                                                                                                                                     |
+| **Audit event deduplication** | LRU cache (10,000 entries) keyed by `auditID`. An event counts as seen once it is on the channel; prevents duplicate processing on retries.                                                                                                                           |
+| **Backpressure**              | When the internal event channel (500 buffer) is full, the request waits for room. Only a request that ends first – the client gives up, or the pipeline stops – is refused with HTTP 429; the event that did not fit is not marked as seen, so the retry delivers it. |
+| **Graceful shutdown**         | 5-second graceful shutdown on context cancellation.                                                                                                                                                                                                                   |
+| **POST-only enforcement**     | Rejects non-POST requests with HTTP 405.                                                                                                                                                                                                                              |
 
 **CRD configuration:**
 
