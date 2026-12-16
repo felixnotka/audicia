@@ -2,6 +2,7 @@ package ingestor
 
 import (
 	"bytes"
+	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
@@ -388,4 +389,30 @@ func writeTempFile(t *testing.T, data []byte) string {
 	}
 	_ = f.Close()
 	return f.Name()
+}
+
+// A server that cannot start must end runServer and close the event channel
+// without waiting for the context, so the pipeline sees the ingestor stop.
+func TestRunServer_StartFailureClosesChannel(t *testing.T) {
+	w := &WebhookIngestor{TLSCertFile: "/nonexistent/tls.crt", TLSKeyFile: "/nonexistent/tls.key"}
+	server := &http.Server{Addr: "127.0.0.1:0", ReadHeaderTimeout: time.Second}
+	ch := make(chan auditv1.Event)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	done := make(chan struct{})
+	go func() {
+		w.runServer(ctx, server, ch)
+		close(done)
+	}()
+
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("runServer did not return after the server failed to start")
+	}
+	if _, open := <-ch; open {
+		t.Fatal("event channel still open after runServer returned")
+	}
 }
