@@ -7,6 +7,18 @@ Major.Minor, and CI auto-increments the patch on each release to `main`.
 
 ---
 
+## 0.6.0
+
+### Fixed
+
+- **A restart lost every report's history** – the observed rules, their counts
+  and `firstSeen` lived only in memory, so after a restart of the operator, an
+  upgrade or a change to the source, the next flush replaced each report with
+  what had been observed since. A pipeline now fills its aggregators from the
+  source's existing reports before the first event and continues them.
+
+---
+
 ## 0.5.3
 
 This release fixes how the operator runs: it wrote every report and policy on

@@ -37,6 +37,10 @@ When a new key arrives:
 
 - A new rule entry is created with `count=1` and `firstSeen=lastSeen=now`
 
+When a pipeline starts, `Restore` seeds each aggregator with the rules and the
+event count of the subject's existing report, so a restart continues the counts
+and keeps `firstSeen`.
+
 ### Idempotency
 
 The aggregator is designed for at-least-once processing. Reprocessing the same

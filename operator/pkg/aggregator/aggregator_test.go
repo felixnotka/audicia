@@ -1,12 +1,14 @@
 package aggregator
 
 import (
+	"reflect"
 	"sync"
 	"testing"
 	"time"
 
 	audiciav1alpha1 "github.com/felixnotka/audicia/operator/pkg/apis/audicia.io/v1alpha1"
 	"github.com/felixnotka/audicia/operator/pkg/normalizer"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
 func TestNew(t *testing.T) {
@@ -354,5 +356,73 @@ func TestAdd_LastSeen_UpdatesCorrectly(t *testing.T) {
 	// even if that timestamp is earlier (not a max operation).
 	if !rules[0].LastSeen.Time.Equal(t2) {
 		t.Errorf("LastSeen = %v, want %v (always overwrites with latest Add call)", rules[0].LastSeen.Time, t2)
+	}
+}
+
+func TestRestore_RoundTripsRules(t *testing.T) {
+	first := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+	src := New()
+	src.Add(normalizer.CanonicalRule{Resource: "pods", Verb: "get", Namespace: "default"}, first)
+	src.Add(normalizer.CanonicalRule{Resource: "pods", Verb: "get", Namespace: "default"}, first.Add(time.Hour))
+	src.Add(normalizer.CanonicalRule{NonResourceURL: "/healthz", Verb: "get"}, first)
+
+	agg := New()
+	agg.Restore(src.Rules(), src.EventsProcessed())
+
+	if !reflect.DeepEqual(agg.Rules(), src.Rules()) {
+		t.Errorf("restored rules differ:\n got %+v\nwant %+v", agg.Rules(), src.Rules())
+	}
+	if agg.EventsProcessed() != 3 {
+		t.Errorf("EventsProcessed = %d, want 3", agg.EventsProcessed())
+	}
+}
+
+func TestRestore_NewObservationsMergeIntoRestoredRules(t *testing.T) {
+	first := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+	later := first.Add(24 * time.Hour)
+	agg := New()
+	agg.Restore([]audiciav1alpha1.ObservedRule{{
+		APIGroups: []string{""}, Resources: []string{"pods"}, Verbs: []string{"get"},
+		Namespace: "default", FirstSeen: metav1.NewTime(first), LastSeen: metav1.NewTime(first), Count: 5,
+	}}, 5)
+
+	agg.Add(normalizer.CanonicalRule{Resource: "pods", Verb: "get", Namespace: "default"}, later)
+
+	rules := agg.Rules()
+	if len(rules) != 1 {
+		t.Fatalf("got %d rules, want 1", len(rules))
+	}
+	if rules[0].Count != 6 {
+		t.Errorf("Count = %d, want 6", rules[0].Count)
+	}
+	if !rules[0].FirstSeen.Time.Equal(first) {
+		t.Errorf("FirstSeen = %v, want %v", rules[0].FirstSeen, first)
+	}
+	if !rules[0].LastSeen.Time.Equal(later) {
+		t.Errorf("LastSeen = %v, want %v", rules[0].LastSeen, later)
+	}
+	if agg.EventsProcessed() != 6 {
+		t.Errorf("EventsProcessed = %d, want 6", agg.EventsProcessed())
+	}
+}
+
+func TestRestore_SplitsRulesWithSeveralEntries(t *testing.T) {
+	seen := metav1.NewTime(time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC))
+	agg := New()
+	agg.Restore([]audiciav1alpha1.ObservedRule{
+		{APIGroups: []string{"", "apps"}, Resources: []string{"pods"}, Verbs: []string{"get", "list"},
+			Namespace: "default", FirstSeen: seen, LastSeen: seen, Count: 2},
+		{APIGroups: []string{}, Resources: []string{}, NonResourceURLs: []string{"/healthz", "/livez"},
+			Verbs: []string{"get"}, FirstSeen: seen, LastSeen: seen, Count: 1},
+	}, 3)
+
+	rules := agg.Rules()
+	if len(rules) != 6 {
+		t.Fatalf("got %d rules, want 6 (2 groups x 2 verbs + 2 URLs): %+v", len(rules), rules)
+	}
+	for _, r := range rules {
+		if len(r.Verbs) != 1 || len(r.NonResourceURLs)+len(r.Resources) != 1 {
+			t.Errorf("rule not split into one verb and one target: %+v", r)
+		}
 	}
 }

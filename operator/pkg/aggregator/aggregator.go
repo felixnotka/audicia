@@ -77,6 +77,66 @@ func (a *Aggregator) Add(rule normalizer.CanonicalRule, timestamp time.Time) {
 	a.rules[key] = observed
 }
 
+// Restore seeds the aggregator with rules and an event count kept from an
+// earlier run, so that what was observed survives a restart. Observations
+// added afterwards merge into the restored rules as if they had been made in
+// the same run. A rule listing several verbs, resources or URLs is split into
+// one rule per combination, the form Add produces.
+func (a *Aggregator) Restore(rules []audiciav1alpha1.ObservedRule, eventsProcessed int64) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+
+	a.count += eventsProcessed
+	for _, rule := range rules {
+		for _, single := range splitRule(rule) {
+			key := keyOf(single)
+			if _, ok := a.rules[key]; !ok {
+				a.rules[key] = single
+			}
+		}
+	}
+}
+
+// splitRule returns one rule per verb and resource, or per verb and
+// non-resource URL, each carrying the time stamps and count of rule.
+func splitRule(rule audiciav1alpha1.ObservedRule) []*audiciav1alpha1.ObservedRule {
+	var out []*audiciav1alpha1.ObservedRule
+	add := func(verb string, apiGroups, resources, urls []string) {
+		single := rule.DeepCopy()
+		single.Verbs = []string{verb}
+		single.APIGroups = apiGroups
+		single.Resources = resources
+		single.NonResourceURLs = urls
+		out = append(out, single)
+	}
+	for _, verb := range rule.Verbs {
+		for _, url := range rule.NonResourceURLs {
+			add(verb, []string{}, []string{}, []string{url})
+		}
+		if len(rule.NonResourceURLs) > 0 {
+			continue
+		}
+		for _, group := range rule.APIGroups {
+			for _, resource := range rule.Resources {
+				add(verb, []string{group}, []string{resource}, nil)
+			}
+		}
+	}
+	return out
+}
+
+// keyOf returns the deduplication key of a rule that holds one verb and one
+// resource or non-resource URL.
+func keyOf(rule *audiciav1alpha1.ObservedRule) ruleKey {
+	return ruleKey{
+		APIGroup:       firstElem(rule.APIGroups),
+		Resource:       firstElem(rule.Resources),
+		Verb:           firstElem(rule.Verbs),
+		NonResourceURL: firstElem(rule.NonResourceURLs),
+		Namespace:      rule.Namespace,
+	}
+}
+
 // Rules returns the current aggregated rules as a deterministically sorted slice.
 // Sorting order: Namespace, APIGroup, Resource, Verb (with non-resource URLs sorted after resources).
 func (a *Aggregator) Rules() []audiciav1alpha1.ObservedRule {
