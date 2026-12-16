@@ -57,6 +57,14 @@ dependency and tooling release: 124 dependency updates that had accumulated on
   policy is written only when its content changed. `lastProcessedTime` and
   `compliance.lastEvaluatedTime` now show the last flush that changed the
   report.
+- **Subjects of deleted namespaces were retried on every flush** – a
+  ServiceAccount whose namespace had been deleted stayed tracked, and every
+  flush tried to write its report and its policy five times each, failing each
+  time. The operator now forgets such a subject; should the namespace return
+  and the subject act again, it is tracked anew. A policy is no longer written
+  when the strategy can express none of the observed rules (for example only
+  cluster-scoped access in `NamespaceStrict` mode) – the API server rejected
+  those on every flush.
 - **Change detection judged a push by its last commit alone** – anything changed
   in an earlier commit of the same push was invisible to it, so an operator
   change that was not the final commit would skip the tests and the release.
