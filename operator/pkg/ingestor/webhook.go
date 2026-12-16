@@ -145,7 +145,6 @@ func (w *WebhookIngestor) runServer(ctx context.Context, server *http.Server, ch
 	go func() {
 		webhookLog.Info("starting webhook HTTPS server", "port", w.Port)
 		if err := server.ListenAndServeTLS(w.TLSCertFile, w.TLSKeyFile); err != nil && !errors.Is(err, http.ErrServerClosed) {
-			webhookLog.Error(err, "webhook server error")
 			errCh <- err
 		}
 		close(errCh)
@@ -153,7 +152,11 @@ func (w *WebhookIngestor) runServer(ctx context.Context, server *http.Server, ch
 
 	select {
 	case <-ctx.Done():
-	case <-errCh:
+	case err := <-errCh:
+		// A closed channel yields nil: the server stopped without an error.
+		if err != nil {
+			webhookLog.Error(err, "webhook server error")
+		}
 	}
 
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
