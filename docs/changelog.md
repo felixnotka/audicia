@@ -52,6 +52,12 @@ dependency and tooling release: 124 dependency updates that had accumulated on
 - **Change detection judged a push by its last commit alone** – anything changed
   in an earlier commit of the same push was invisible to it, so an operator
   change that was not the final commit would skip the tests and the release.
+- **The operator's events were refused** – the operator records events through
+  the `events.k8s.io` API, but the chart's ClusterRole granted only core
+  `events`, so every event (`PipelineStarted`, `CompactionTriggered`) was denied
+  and none ever appeared on an `AudiciaSource`. The E2E suite ran the operator
+  as cluster-admin, which hid the gap; a new E2E test checks the chart's role on
+  its own.
 
 ---
 
