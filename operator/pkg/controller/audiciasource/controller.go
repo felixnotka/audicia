@@ -1,7 +1,9 @@
 package audiciasource
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"path"
 	"sort"
@@ -425,6 +427,7 @@ func (r *Reconciler) flushReports(
 	for subjectKey, agg := range aggregators {
 		subject := subjects[subjectKey]
 		rules, dropped := compactRules(agg.Rules(), source.Spec.Limits, subject.Name, logger)
+		sortRulesByIdentity(rules)
 
 		if dropped > 0 {
 			r.Recorder.Eventf(&source, nil, corev1.EventTypeWarning, "CompactionTriggered", "Compact",
@@ -484,6 +487,38 @@ func compactRules(rules []audiciav1alpha1.ObservedRule, limits audiciav1alpha1.L
 	return rules, dropped
 }
 
+// sortRulesByIdentity orders rules by what they grant rather than by when
+// they were last seen, so the report and the generated manifests keep the
+// same order from one flush to the next and only change when a rule does.
+func sortRulesByIdentity(rules []audiciav1alpha1.ObservedRule) {
+	key := func(r audiciav1alpha1.ObservedRule) string {
+		return strings.Join([]string{
+			r.Namespace,
+			strings.Join(r.NonResourceURLs, ","),
+			strings.Join(r.APIGroups, ","),
+			strings.Join(r.Resources, ","),
+			strings.Join(r.Verbs, ","),
+		}, "|")
+	}
+	sort.SliceStable(rules, func(i, j int) bool { return key(rules[i]) < key(rules[j]) })
+}
+
+// reportStatusUnchanged reports whether two report statuses differ only in
+// the time stamps that every flush sets. Comparing the serialised form also
+// discards the sub-second precision that the API server does not keep.
+func reportStatusUnchanged(before, after *audiciav1alpha1.AudiciaReportStatus) bool {
+	a, b := before.DeepCopy(), after.DeepCopy()
+	for _, st := range []*audiciav1alpha1.AudiciaReportStatus{a, b} {
+		st.LastProcessedTime = nil
+		if st.Compliance != nil {
+			st.Compliance.LastEvaluatedTime = metav1.Time{}
+		}
+	}
+	ja, errA := json.Marshal(a)
+	jb, errB := json.Marshal(b)
+	return errA == nil && errB == nil && bytes.Equal(ja, jb)
+}
+
 // flushReport creates/updates a single AudiciaReport for one subject.
 func (r *Reconciler) flushReport(
 	ctx context.Context,
@@ -505,7 +540,7 @@ func (r *Reconciler) flushReport(
 
 	// Track whether the report was newly created and the previous compliance
 	// severity so we can emit events after a successful flush.
-	var created bool
+	var created, written bool
 	var prevSeverity audiciav1alpha1.ComplianceSeverity
 
 	// Create/update spec and status in a single retry loop so that a report
@@ -522,7 +557,12 @@ func (r *Reconciler) flushReport(
 			logger.Info("report spec updated", "report", reportName, "result", result)
 		}
 		prevSeverity = currentSeverity(report)
+		before := report.Status.DeepCopy()
 		r.populateReportStatus(ctx, report, subject, rules, eventsProcessed, logger)
+		written = created || !reportStatusUnchanged(before, &report.Status)
+		if !written {
+			return nil
+		}
 		return r.Status().Update(ctx, report)
 	})
 	if err != nil {
@@ -531,9 +571,11 @@ func (r *Reconciler) flushReport(
 
 	r.emitReportEvents(report, subject, created, prevSeverity)
 
-	metrics.ReportsUpdatedTotal.Inc()
 	metrics.ReportRulesCount.WithLabelValues(reportName).Set(float64(len(rules)))
-	metrics.RulesGeneratedTotal.Add(float64(len(rules)))
+	if written {
+		metrics.ReportsUpdatedTotal.Inc()
+		metrics.RulesGeneratedTotal.Add(float64(len(rules)))
+	}
 	return nil
 }
 
@@ -566,6 +608,7 @@ func (r *Reconciler) flushPolicy(
 		},
 	}
 
+	var written bool
 	err = retry.OnError(retry.DefaultRetry, retryOnConflictOrNotFound, func() error {
 		result, createErr := controllerutil.CreateOrUpdate(ctx, r.Client, policy, func() error {
 			return r.applyPolicySpec(source, policy, subject, policyNamespace, manifests)
@@ -576,15 +619,24 @@ func (r *Reconciler) flushPolicy(
 		if result != controllerutil.OperationResultNone {
 			logger.Info("policy updated", "policy", policyName, "result", result)
 		}
-		policy.Status.State = determinePolicyState(result, policy.Status.State)
-		policy.Status.RuleCount = int32(len(rules))
+		state := determinePolicyState(result, policy.Status.State)
+		ruleCount := int32(len(rules))
+		written = result != controllerutil.OperationResultNone ||
+			policy.Status.State != state || policy.Status.RuleCount != ruleCount
+		if !written {
+			return nil
+		}
+		policy.Status.State = state
+		policy.Status.RuleCount = ruleCount
 		return r.Status().Update(ctx, policy)
 	})
 	if err != nil {
 		return fmt.Errorf("flush policy %s: %w", policyName, err)
 	}
 
-	metrics.PoliciesUpdatedTotal.Inc()
+	if written {
+		metrics.PoliciesUpdatedTotal.Inc()
+	}
 	return nil
 }
 
