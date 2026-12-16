@@ -1,6 +1,7 @@
 package diff
 
 import (
+	"fmt"
 	"sort"
 	"testing"
 
@@ -990,14 +991,15 @@ func TestEvaluate_ExcessAndUncoveredRulesPopulated(t *testing.T) {
 	if len(report.ExcessRules) != 2 {
 		t.Fatalf("expected 2 ExcessRules, got %d", len(report.ExcessRules))
 	}
-	if report.ExcessRules[0].Resources[0] != "secrets" {
-		t.Errorf("expected first excess resource secrets, got %s", report.ExcessRules[0].Resources[0])
+	// Excess rules are sorted by what they grant, not listed in RBAC order.
+	if report.ExcessRules[0].Resources[0] != "events" {
+		t.Errorf("expected first excess resource events, got %s", report.ExcessRules[0].Resources[0])
 	}
 	if report.ExcessRules[0].Namespace != "default" {
 		t.Errorf("expected excess namespace default, got %s", report.ExcessRules[0].Namespace)
 	}
-	if report.ExcessRules[1].Resources[0] != "events" {
-		t.Errorf("expected second excess resource events, got %s", report.ExcessRules[1].Resources[0])
+	if report.ExcessRules[1].Resources[0] != "secrets" {
+		t.Errorf("expected second excess resource secrets, got %s", report.ExcessRules[1].Resources[0])
 	}
 
 	// Uncovered rules
@@ -1018,5 +1020,23 @@ func TestEvaluate_ExcessAndUncoveredRulesPopulated(t *testing.T) {
 	}
 	if report.UncoveredRules[0].Verbs[0] != "list" {
 		t.Errorf("expected uncovered verb list, got %s", report.UncoveredRules[0].Verbs[0])
+	}
+}
+
+// The resolver returns effective rules in the order the RBAC cache lists
+// them, which is not fixed. The same evaluation must give the same report.
+func TestEvaluate_RuleListsIndependentOfEffectiveOrder(t *testing.T) {
+	observed := []audiciav1alpha1.ObservedRule{obs("", "pods", "get", "default")}
+	a := []rbac.ScopedRule{
+		eff("", "pods", []string{"get"}, "default"),
+		eff("", "secrets", []string{"get"}, "default"),
+		eff("apps", "deployments", []string{"list"}, "default"),
+		eff("", "configmaps", []string{"watch"}, "default"),
+	}
+	b := []rbac.ScopedRule{a[3], a[2], a[1], a[0]}
+
+	ra, rb := Evaluate(observed, a), Evaluate(observed, b)
+	if fmt.Sprint(ra.ExcessRules) != fmt.Sprint(rb.ExcessRules) {
+		t.Errorf("excess rules depend on input order:\n%v\n%v", ra.ExcessRules, rb.ExcessRules)
 	}
 }

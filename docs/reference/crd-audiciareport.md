@@ -126,3 +126,10 @@ permission:
 | `status.eventsProcessed`   | int64       | Total audit events processed for this report |
 | `status.lastProcessedTime` | date-time   | Timestamp of the most recent processed event |
 | `status.conditions[]`      | Condition[] | Standard Kubernetes conditions (`Ready`)     |
+
+The operator writes a report only when its content changed – new rules, new
+counts or last-seen times, a different compliance result. `lastProcessedTime`
+and `compliance.lastEvaluatedTime` are therefore the time of the last flush
+that changed the report; a subject that has been idle keeps its earlier time.
+Rules are listed in a fixed order (namespace, API group, resource, verbs), not
+by when they were last seen.

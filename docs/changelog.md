@@ -49,6 +49,14 @@ dependency and tooling release: 124 dependency updates that had accumulated on
 - **Type and lint errors across `site/`** – a `types` entry in `deno.json`
   pointed at a file that has never existed in the repository, which aborted type
   checking before it reached any source and hid five real errors underneath it.
+- **Every flush rewrote every report and policy** – the operator wrote the
+  status of each report and policy every 30 seconds, changed or not, and
+  ordered rules by when they were last seen, so new activity on an older rule
+  reordered the suggested manifests and marked an unchanged policy `Outdated`.
+  Rules and the compliance rule lists now have a fixed order, and a report or
+  policy is written only when its content changed. `lastProcessedTime` and
+  `compliance.lastEvaluatedTime` now show the last flush that changed the
+  report.
 - **Change detection judged a push by its last commit alone** – anything changed
   in an earlier commit of the same push was invisible to it, so an operator
   change that was not the final commit would skip the tests and the release.
