@@ -91,6 +91,13 @@ For the suggested RBAC manifests, see the companion
 | `observedRules[].lastSeen`        | date-time | When last observed                        |
 | `observedRules[].count`           | int64     | Total matching audit events               |
 
+## status.notExpressible[]
+
+The observed rules the suggested policy leaves out because only a ClusterRole
+could grant them – cluster-scoped resources, requests across all namespaces and
+non-resource URLs – while the source's `scopeMode` is `NamespaceStrict`. Same
+fields as `observedRules[]`; empty with `ClusterScopeAllowed`.
+
 ## status.compliance
 
 | Field                           | Type             | Description                                         |

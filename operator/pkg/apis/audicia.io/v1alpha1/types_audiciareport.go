@@ -18,6 +18,13 @@ type AudiciaReportStatus struct {
 	// +optional
 	ObservedRules []ObservedRule `json:"observedRules,omitempty"`
 
+	// NotExpressible lists the observed rules the suggested policy leaves out
+	// because only a ClusterRole could grant them – cluster-scoped resources,
+	// requests across all namespaces and non-resource URLs – and the source's
+	// scopeMode is NamespaceStrict.
+	// +optional
+	NotExpressible []ObservedRule `json:"notExpressible,omitempty"`
+
 	// Compliance contains the RBAC drift analysis comparing observed usage
 	// against the subject's effective permissions in the cluster.
 	// +optional
