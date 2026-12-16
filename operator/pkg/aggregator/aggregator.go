@@ -38,7 +38,9 @@ func New() *Aggregator {
 // Add records a canonical rule observation. For duplicate keys, Count is
 // incremented and LastSeen is unconditionally overwritten with the given
 // timestamp (callers are expected to supply events in chronological order).
-func (a *Aggregator) Add(rule normalizer.CanonicalRule, timestamp time.Time) {
+// denied says the API server refused the request; it is counted in
+// DeniedCount as well as in Count.
+func (a *Aggregator) Add(rule normalizer.CanonicalRule, timestamp time.Time, denied bool) {
 	key := ruleKey{
 		APIGroup:       rule.APIGroup,
 		Resource:       rule.Resource,
@@ -53,18 +55,25 @@ func (a *Aggregator) Add(rule normalizer.CanonicalRule, timestamp time.Time) {
 	a.count++
 	now := metav1.NewTime(timestamp)
 
+	var deniedCount int64
+	if denied {
+		deniedCount = 1
+	}
+
 	if existing, ok := a.rules[key]; ok {
 		existing.Count++
+		existing.DeniedCount += deniedCount
 		existing.LastSeen = now
 		return
 	}
 
 	observed := &audiciav1alpha1.ObservedRule{
-		Verbs:     []string{rule.Verb},
-		Namespace: rule.Namespace,
-		FirstSeen: now,
-		LastSeen:  now,
-		Count:     1,
+		Verbs:       []string{rule.Verb},
+		Namespace:   rule.Namespace,
+		FirstSeen:   now,
+		LastSeen:    now,
+		Count:       1,
+		DeniedCount: deniedCount,
 	}
 
 	if rule.NonResourceURL != "" {

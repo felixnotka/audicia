@@ -60,6 +60,12 @@ type ObservedRule struct {
 	// Count is the number of times this rule was observed.
 	// +kubebuilder:validation:Minimum=1
 	Count int64 `json:"count"`
+
+	// DeniedCount is how many of these requests the API server refused with
+	// 403 Forbidden. Equal to Count, the rule was only ever denied: the
+	// subject asked for access it does not hold.
+	// +optional
+	DeniedCount int64 `json:"deniedCount,omitempty"`
 }
 
 // ComplianceSeverity represents the compliance level.

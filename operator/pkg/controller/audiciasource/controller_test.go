@@ -1154,7 +1154,7 @@ func TestFlushReports(t *testing.T) {
 		aggregators[key].Add(normalizer.CanonicalRule{
 			APIGroup: "", Resource: "pods",
 			Verb: "get", Namespace: "default",
-		}, time.Now())
+		}, time.Now(), false)
 	}
 
 	r.flushReports(context.Background(), types.NamespacedName{Name: "flush-multi-source", Namespace: "default"}, source, engine, aggregators, subjects)
@@ -1674,7 +1674,7 @@ func TestFlushReports_CompactionEvent(t *testing.T) {
 		aggregators[key].Add(normalizer.CanonicalRule{
 			APIGroup: "", Resource: fmt.Sprintf("resource-%d", i),
 			Verb: "get", Namespace: "default",
-		}, now.Add(-time.Duration(i)*time.Minute))
+		}, now.Add(-time.Duration(i)*time.Minute), false)
 	}
 
 	r.flushReports(context.Background(), types.NamespacedName{Name: "compact-source", Namespace: "default"}, source, engine, aggregators, subjects)

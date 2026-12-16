@@ -409,6 +409,13 @@ spec:
                       format: int64
                       minimum: 1
                       type: integer
+                    deniedCount:
+                      description: |-
+                        DeniedCount is how many of these requests the API server refused with
+                        403 Forbidden. Equal to Count, the rule was only ever denied: the
+                        subject asked for access it does not hold.
+                      format: int64
+                      type: integer
                     firstSeen:
                       description: FirstSeen is when this rule was first observed.
                       format: date-time
@@ -465,6 +472,13 @@ spec:
                       description: Count is the number of times this rule was observed.
                       format: int64
                       minimum: 1
+                      type: integer
+                    deniedCount:
+                      description: |-
+                        DeniedCount is how many of these requests the API server refused with
+                        403 Forbidden. Equal to Count, the rule was only ever denied: the
+                        subject asked for access it does not hold.
+                      format: int64
                       type: integer
                     firstSeen:
                       description: FirstSeen is when this rule was first observed.

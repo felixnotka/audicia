@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	goerrors "errors"
 	"fmt"
+	"net/http"
 	"path"
 	"sort"
 	"strings"
@@ -554,7 +555,7 @@ func (r *Reconciler) processEvent(
 	if !event.RequestReceivedTimestamp.Time.IsZero() {
 		eventTime = event.RequestReceivedTimestamp.Time
 	}
-	aggregators[subjectKey].Add(rule, eventTime)
+	aggregators[subjectKey].Add(rule, eventTime, isDenied(event))
 	aggregators[subjectKey].AddGroups(event.User.Groups)
 
 	metrics.EventsProcessedTotal.WithLabelValues(string(source.Spec.SourceType), "accepted").Inc()
@@ -1084,4 +1085,10 @@ func sanitizeName(name string) string {
 	// Remove leading/trailing hyphens.
 	s = strings.Trim(s, "-")
 	return s
+}
+
+// isDenied reports whether the API server refused the request for lack of
+// permission.
+func isDenied(event auditv1.Event) bool {
+	return event.ResponseStatus != nil && event.ResponseStatus.Code == http.StatusForbidden
 }

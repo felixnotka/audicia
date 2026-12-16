@@ -136,8 +136,8 @@ func TestFlushReports_NewActivityKeepsPolicyManifests(t *testing.T) {
 	t0 := time.Now().Add(-time.Hour)
 	pods := normalizer.CanonicalRule{Resource: "pods", Verb: "get", Namespace: "default"}
 	configmaps := normalizer.CanonicalRule{Resource: "configmaps", Verb: "list", Namespace: "default"}
-	agg.Add(pods, t0)
-	agg.Add(configmaps, t0.Add(time.Minute))
+	agg.Add(pods, t0, false)
+	agg.Add(configmaps, t0.Add(time.Minute), false)
 
 	r.flushReports(context.Background(), key, source, engine, aggregators, subjects)
 	policy := &audiciav1alpha1.AudiciaPolicy{}
@@ -148,7 +148,7 @@ func TestFlushReports_NewActivityKeepsPolicyManifests(t *testing.T) {
 	wc.reset()
 
 	// The older rule is used again and becomes the most recent one.
-	agg.Add(pods, t0.Add(2*time.Minute))
+	agg.Add(pods, t0.Add(2*time.Minute), false)
 	r.flushReports(context.Background(), key, source, engine, aggregators, subjects)
 
 	if err := r.Get(context.Background(), types.NamespacedName{Name: "policy-sa", Namespace: "default"}, policy); err != nil {

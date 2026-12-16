@@ -59,7 +59,7 @@ func TestFlushReports_DropsSubjectOfDeletedNamespace(t *testing.T) {
 		k := "ServiceAccount/" + ns + "/sa"
 		subjects[k] = audiciav1alpha1.Subject{Kind: audiciav1alpha1.SubjectKindServiceAccount, Name: "sa", Namespace: ns}
 		aggregators[k] = aggregator.New()
-		aggregators[k].Add(normalizer.CanonicalRule{Resource: "pods", Verb: "get", Namespace: ns}, time.Now())
+		aggregators[k].Add(normalizer.CanonicalRule{Resource: "pods", Verb: "get", Namespace: ns}, time.Now(), false)
 	}
 
 	r.flushReports(context.Background(), key, source, engine, aggregators, subjects)

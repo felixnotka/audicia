@@ -260,6 +260,7 @@ func mergeInto(existing *mergedRule, r audiciav1alpha1.ObservedRule) {
 		existing.rule.LastSeen = r.LastSeen
 	}
 	existing.rule.Count += r.Count
+	existing.rule.DeniedCount += r.DeniedCount
 }
 
 // flattenMerged converts merged groups back into a sorted ObservedRule slice.
