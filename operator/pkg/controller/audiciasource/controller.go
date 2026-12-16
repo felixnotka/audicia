@@ -20,6 +20,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	auditv1 "k8s.io/apiserver/pkg/apis/audit/v1"
+	"k8s.io/client-go/discovery"
 	"k8s.io/client-go/tools/events"
 	"k8s.io/client-go/util/retry"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -72,11 +73,17 @@ func pipelineRetryDelay(failures int) time.Duration {
 	return min(d, pipelineRetryMax)
 }
 
+// catalogRefresh is how long the list of served resources is kept before it
+// is read again; it changes only when CRDs or API services come and go.
+const catalogRefresh = 10 * time.Minute
+
 // Reconciler reconciles AudiciaSource objects.
 type Reconciler struct {
 	client.Client
 	Scheme   *runtime.Scheme
 	Resolver *rbac.Resolver
+	// Catalog counts what a wildcard grant opens; nil counts each wildcard once.
+	Catalog  rbac.Catalog
 	Recorder events.EventRecorder
 
 	mu        sync.Mutex
@@ -88,6 +95,10 @@ func SetupWithManager(mgr ctrl.Manager, maxConcurrent int) error {
 	if maxConcurrent < 1 {
 		maxConcurrent = 1
 	}
+	disco, err := discovery.NewDiscoveryClientForConfig(mgr.GetConfig())
+	if err != nil {
+		return fmt.Errorf("creating discovery client: %w", err)
+	}
 	return ctrl.NewControllerManagedBy(mgr).
 		For(&audiciav1alpha1.AudiciaSource{}).
 		Owns(&audiciav1alpha1.AudiciaReport{}).
@@ -97,6 +108,7 @@ func SetupWithManager(mgr ctrl.Manager, maxConcurrent int) error {
 			Client:    mgr.GetClient(),
 			Scheme:    mgr.GetScheme(),
 			Resolver:  rbac.NewResolver(mgr.GetClient()),
+			Catalog:   rbac.NewDiscoveryCatalog(disco, catalogRefresh),
 			Recorder:  mgr.GetEventRecorder("audicia-operator"),
 			pipelines: make(map[types.NamespacedName]*pipelineState),
 		})
@@ -937,7 +949,7 @@ func (r *Reconciler) populateReportStatus(
 		if err != nil {
 			logger.V(1).Info("skipping compliance evaluation", "subject", subject.Name, "error", err)
 		} else {
-			report.Status.Compliance = diff.Evaluate(rules, effective)
+			report.Status.Compliance = diff.Evaluate(rules, effective, r.Catalog)
 		}
 	}
 

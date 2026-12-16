@@ -928,15 +928,6 @@ func TestHasAllStandardVerbs_SupersetTrue(t *testing.T) {
 
 // --- splitByScope ---
 
-
-
-
-
-
-
-
-
-
 func TestSplitByScope(t *testing.T) {
 	urlWithNamespace := makeNonResourceRule("/metrics", "get")
 	urlWithNamespace.Namespace = "monitoring"
