@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	goerrors "errors"
 	"fmt"
 	"path"
 	"sort"
@@ -436,6 +437,16 @@ func (r *Reconciler) flushReports(
 		}
 
 		if err := r.flushReport(ctx, source, subject, rules, agg.EventsProcessed(), logger); err != nil {
+			if isNamespaceGone(err) {
+				// The subject's namespace was deleted: nothing can be written
+				// for it any more. Forget it; should the namespace come back
+				// and the subject act again, the next event adds it anew.
+				logger.Info("dropping subject, its namespace no longer exists",
+					"subject", subject.Name, "namespace", subject.Namespace)
+				delete(aggregators, subjectKey)
+				delete(subjects, subjectKey)
+				continue
+			}
 			logger.Error(err, "failed to flush report", "subject", subject.Name)
 			metrics.ReconcileErrorsTotal.Inc()
 			r.Recorder.Eventf(&source, nil, corev1.EventTypeWarning, "FlushFailed", "Flush",
@@ -597,6 +608,13 @@ func (r *Reconciler) flushPolicy(
 	if err != nil {
 		return fmt.Errorf("generating manifests: %w", err)
 	}
+	if len(manifests) == 0 {
+		// Nothing the strategy can express, for example only cluster-scoped
+		// access in NamespaceStrict mode. A policy needs at least one
+		// manifest, and the API server rejects one without.
+		logger.V(1).Info("no manifests to suggest, skipping policy", "subject", subject.Name)
+		return nil
+	}
 
 	policyName := fmt.Sprintf("policy-%s", sanitizeName(subject.Name))
 	policyNamespace := reportNamespaceFor(source, subject)
@@ -685,9 +703,21 @@ func reportNamespaceFor(source audiciav1alpha1.AudiciaSource, subject audiciav1a
 	return source.Namespace
 }
 
-// retryOnConflictOrNotFound returns true for retriable errors.
+// retryOnConflictOrNotFound returns true for retriable errors. A missing
+// namespace is not one: retrying cannot bring it back.
 func retryOnConflictOrNotFound(err error) bool {
-	return errors.IsConflict(err) || errors.IsNotFound(err)
+	return errors.IsConflict(err) || (errors.IsNotFound(err) && !isNamespaceGone(err))
+}
+
+// isNamespaceGone reports whether err is the API server refusing a write
+// because the target namespace does not exist.
+func isNamespaceGone(err error) bool {
+	var status errors.APIStatus
+	if !errors.IsNotFound(err) || !goerrors.As(err, &status) {
+		return false
+	}
+	details := status.Status().Details
+	return details != nil && details.Kind == "namespaces"
 }
 
 // applyReportSpec sets the owner reference and subject on the report.
