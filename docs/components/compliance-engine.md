@@ -96,13 +96,13 @@ continues normally.
 
 ### Resolver (`pkg/rbac/`)
 
-| Function                       | Purpose                                                                                                   |
-| ------------------------------ | --------------------------------------------------------------------------------------------------------- |
-| `EffectiveRules`               | Combines rules from both `ClusterRoleBindings` and `RoleBindings` for a given subject into a single set.  |
-| `matchesSubject`               | Three-way identity matching across ServiceAccount, User, and Group subject types.                         |
-| `rulesFromClusterRoleBindings` | Lists all ClusterRoleBindings, filters by subject match, resolves each to its backing ClusterRole rules.  |
-| `rulesFromRoleBindings`        | Lists all RoleBindings in a namespace, filters by subject match, resolves each to its backing Role rules. |
-| `DiscoveryCatalog`             | The resources and verbs the API server serves, read from discovery and kept for 10 minutes.               |
+| Function                       | Purpose                                                                                                                         |
+| ------------------------------ | ------------------------------------------------------------------------------------------------------------------------------- |
+| `EffectiveRules`               | Combines rules from both `ClusterRoleBindings` and `RoleBindings` for a given subject into a single set.                        |
+| `matcher`                      | Matches a binding to the subject directly, or through one of its groups unless the binding is one of the API server's defaults. |
+| `rulesFromClusterRoleBindings` | Lists all ClusterRoleBindings, filters by subject match, resolves each to its backing ClusterRole rules.                        |
+| `rulesFromRoleBindings`        | Lists all RoleBindings in a namespace, filters by subject match, resolves each to its backing Role rules.                       |
+| `DiscoveryCatalog`             | The resources and verbs the API server serves, read from discovery and kept for 10 minutes.                                     |
 
 ### Diff Engine (`pkg/diff/`)
 

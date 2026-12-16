@@ -33,7 +33,7 @@ func TestFlushReport_ListsNotExpressibleRules(t *testing.T) {
 			Spec:       audiciav1alpha1.AudiciaSourceSpec{PolicyStrategy: audiciav1alpha1.PolicyStrategy{ScopeMode: tc.mode}},
 		}
 		r := newTestReconciler(&source)
-		if err := r.flushReport(context.Background(), source, subject, rules, 2, logr.Discard()); err != nil {
+		if err := r.flushReport(context.Background(), source, subject, rules, 2, nil, logr.Discard()); err != nil {
 			t.Fatalf("%s: flushReport: %v", tc.mode, err)
 		}
 		var report audiciav1alpha1.AudiciaReport

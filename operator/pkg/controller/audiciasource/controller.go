@@ -464,6 +464,7 @@ func (r *Reconciler) restoreSubjects(
 		subject := report.Spec.Subject
 		agg := aggregator.New()
 		agg.Restore(report.Status.ObservedRules, report.Status.EventsProcessed)
+		agg.AddGroups(report.Status.Groups)
 		aggregators[subjectKeyString(subject)] = agg
 		subjects[subjectKeyString(subject)] = subject
 		restored++
@@ -554,6 +555,7 @@ func (r *Reconciler) processEvent(
 		eventTime = event.RequestReceivedTimestamp.Time
 	}
 	aggregators[subjectKey].Add(rule, eventTime)
+	aggregators[subjectKey].AddGroups(event.User.Groups)
 
 	metrics.EventsProcessedTotal.WithLabelValues(string(source.Spec.SourceType), "accepted").Inc()
 }
@@ -580,7 +582,7 @@ func (r *Reconciler) flushReports(
 				subject.Name, len(rules)+dropped, dropped)
 		}
 
-		if err := r.flushReport(ctx, source, subject, rules, agg.EventsProcessed(), logger); err != nil {
+		if err := r.flushReport(ctx, source, subject, rules, agg.EventsProcessed(), agg.Groups(), logger); err != nil {
 			if isNamespaceGone(err) {
 				// The subject's namespace was deleted: nothing can be written
 				// for it any more. Forget it; should the namespace come back
@@ -681,6 +683,7 @@ func (r *Reconciler) flushReport(
 	subject audiciav1alpha1.Subject,
 	rules []audiciav1alpha1.ObservedRule,
 	eventsProcessed int64,
+	groups []string,
 	logger logr.Logger,
 ) error {
 	reportName := reportNameFor(subject)
@@ -713,7 +716,7 @@ func (r *Reconciler) flushReport(
 		}
 		prevSeverity = currentSeverity(report)
 		before := report.Status.DeepCopy()
-		r.populateReportStatus(ctx, report, subject, rules, eventsProcessed, logger)
+		r.populateReportStatus(ctx, report, subject, rules, eventsProcessed, groups, logger)
 		report.Status.NotExpressible = strategy.NewEngine(source.Spec.PolicyStrategy).NotExpressible(rules)
 		written = created || !reportStatusUnchanged(before, &report.Status)
 		if !written {
@@ -937,15 +940,17 @@ func (r *Reconciler) populateReportStatus(
 	subject audiciav1alpha1.Subject,
 	rules []audiciav1alpha1.ObservedRule,
 	eventsProcessed int64,
+	groups []string,
 	logger logr.Logger,
 ) {
 	now := metav1.Now()
 	report.Status.ObservedRules = rules
 	report.Status.EventsProcessed = eventsProcessed
+	report.Status.Groups = groups
 	report.Status.LastProcessedTime = &now
 
 	if r.Resolver != nil {
-		effective, err := r.Resolver.EffectiveRules(ctx, subject)
+		effective, err := r.Resolver.EffectiveRules(ctx, subject, groups...)
 		if err != nil {
 			logger.V(1).Info("skipping compliance evaluation", "subject", subject.Name, "error", err)
 		} else {

@@ -16,7 +16,10 @@ For each subject (ServiceAccount, User, or Group), Audicia:
 2. Lists all **RoleBindings** – filters by subject match – resolves each
    referenced Role or ClusterRole into PolicyRules scoped to the RoleBinding's
    namespace.
-3. Returns a flat list of `ScopedRule` entries (PolicyRule + Namespace).
+3. Counts bindings to the groups the subject's requests carried – recorded in
+   `status.groups` – as well, except the API server's own default bindings to
+   groups such as `system:authenticated`, which every subject has.
+4. Returns a flat list of `ScopedRule` entries (PolicyRule + Namespace).
 
 This uses the controller-runtime informer cache, so it's fast and doesn't hit
 the API server directly.

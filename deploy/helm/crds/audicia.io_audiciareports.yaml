@@ -376,6 +376,14 @@ spec:
                   contributed to this report.
                 format: int64
                 type: integer
+              groups:
+                description: |-
+                  Groups are the groups the subject's requests carried, as recorded in the
+                  audit events. Grants to these groups count toward the subject's
+                  effective permissions.
+                items:
+                  type: string
+                type: array
               lastProcessedTime:
                 description: LastProcessedTime is the timestamp of the last processed
                   event for this subject.

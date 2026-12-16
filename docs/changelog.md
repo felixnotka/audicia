@@ -41,6 +41,12 @@ Major.Minor, and CI auto-increments the patch on each release to `main`.
 
 ### Fixed
 
+- **Grants through groups were not resolved** – a binding to a group the
+  subject belongs to counted neither as used nor as excess, and a user whose
+  access all came through groups got no compliance block, although audit events
+  carry the groups. The report now records them in `status.groups` and the
+  resolver counts bindings to them, except the API server's own default
+  bindings to groups such as `system:authenticated`, which every subject has.
 - **A rule with `resourceNames` counted as unused** – and its use as uncovered,
   so a subject restricted to named objects looked both overprivileged and
   underprivileged. Such a rule now covers observed actions on its resource and

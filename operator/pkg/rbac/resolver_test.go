@@ -445,3 +445,72 @@ func TestEffectiveRules_MultipleRulesInRole(t *testing.T) {
 		t.Fatalf("got %d rules, want 3 (all PolicyRules from ClusterRole)", len(rules))
 	}
 }
+
+// --- Groups ---
+
+func bootstrap(crb *rbacv1.ClusterRoleBinding) *rbacv1.ClusterRoleBinding {
+	crb.Annotations = map[string]string{bootstrapAnnotation: "true"}
+	return crb
+}
+
+func TestEffectiveRules_ThroughGroups(t *testing.T) {
+	c := fake.NewClientBuilder().WithScheme(testScheme()).WithObjects(
+		makeClusterRole("reader", podReadRules),
+		makeClusterRole("secret-reader", secretReadRules),
+		makeRole("pod-reader", "team", podReadRules),
+		// A binding to a group of the user, made by an administrator.
+		makeRB("devs", "team", "Role", "pod-reader", []rbacv1.Subject{{Kind: rbacv1.GroupKind, Name: "devs"}}),
+		// A binding to a group the user is not in.
+		makeCRB("ops", "secret-reader", []rbacv1.Subject{{Kind: rbacv1.GroupKind, Name: "ops"}}),
+		// The API server's own default binding for every authenticated user.
+		bootstrap(makeCRB("system:discovery", "reader", []rbacv1.Subject{{Kind: rbacv1.GroupKind, Name: "system:authenticated"}})),
+		// An administrator's binding to the same group counts.
+		makeCRB("everyone-reads-secrets", "secret-reader", []rbacv1.Subject{{Kind: rbacv1.GroupKind, Name: "system:authenticated"}}),
+	).Build()
+
+	alice := audiciav1alpha1.Subject{Kind: audiciav1alpha1.SubjectKindUser, Name: "alice"}
+	rules, err := NewResolver(c).EffectiveRules(context.Background(), alice, "devs", "system:authenticated")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rules) != 2 {
+		t.Fatalf("got %d rules, want 2 (devs RoleBinding, everyone-reads-secrets): %+v", len(rules), rules)
+	}
+	var sawTeam, sawSecrets bool
+	for _, r := range rules {
+		sawTeam = sawTeam || (r.Namespace == "team" && r.Resources[0] == "pods")
+		sawSecrets = sawSecrets || (r.Namespace == "" && r.Resources[0] == "secrets")
+	}
+	if !sawTeam || !sawSecrets {
+		t.Errorf("rules = %+v, want pods in team and secrets cluster-wide", rules)
+	}
+
+	// Without groups, none of the group bindings apply.
+	rules, err = NewResolver(c).EffectiveRules(context.Background(), alice)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rules) != 0 {
+		t.Errorf("got %d rules without groups, want 0", len(rules))
+	}
+}
+
+// A default binding that names the subject itself still counts; only the
+// group route through a default binding is left out.
+func TestEffectiveRules_DefaultBindingNamingTheSubject(t *testing.T) {
+	c := fake.NewClientBuilder().WithScheme(testScheme()).WithObjects(
+		makeClusterRole("system:kube-scheduler", podReadRules),
+		bootstrap(makeCRB("system:kube-scheduler", "system:kube-scheduler", []rbacv1.Subject{
+			{Kind: rbacv1.UserKind, Name: "system:kube-scheduler"},
+		})),
+	).Build()
+
+	rules, err := NewResolver(c).EffectiveRules(context.Background(),
+		audiciav1alpha1.Subject{Kind: audiciav1alpha1.SubjectKindUser, Name: "system:kube-scheduler"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rules) != 1 {
+		t.Errorf("got %d rules, want 1", len(rules))
+	}
+}

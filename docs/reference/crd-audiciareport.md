@@ -131,11 +131,12 @@ permission:
 
 ## status (top-level)
 
-| Field                      | Type        | Description                                  |
-| -------------------------- | ----------- | -------------------------------------------- |
-| `status.eventsProcessed`   | int64       | Total audit events processed for this report |
-| `status.lastProcessedTime` | date-time   | Timestamp of the most recent processed event |
-| `status.conditions[]`      | Condition[] | Standard Kubernetes conditions (`Ready`)     |
+| Field                      | Type        | Description                                                                                  |
+| -------------------------- | ----------- | -------------------------------------------------------------------------------------------- |
+| `status.eventsProcessed`   | int64       | Total audit events processed for this report                                                 |
+| `status.groups`            | string[]    | Groups the subject's requests carried; grants to them count toward its effective permissions |
+| `status.lastProcessedTime` | date-time   | Timestamp of the most recent processed event                                                 |
+| `status.conditions[]`      | Condition[] | Standard Kubernetes conditions (`Ready`)                                                     |
 
 The operator writes a report only when its content changed – new rules, new
 counts or last-seen times, a different compliance result. `lastProcessedTime`

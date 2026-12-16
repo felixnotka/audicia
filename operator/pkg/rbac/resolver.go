@@ -31,24 +31,35 @@ func NewResolver(c client.Reader) *Resolver {
 	return &Resolver{client: c}
 }
 
+// bootstrapAnnotation marks the bindings the API server creates and keeps up
+// to date itself.
+const bootstrapAnnotation = "rbac.authorization.kubernetes.io/autoupdate"
+
 // EffectiveRules returns all RBAC PolicyRules granted to the given subject,
 // each annotated with the namespace it applies in. Cluster-wide rules
 // (from ClusterRoleBindings) have Namespace="".
 //
-// Roles/ClusterRoles that cannot be resolved (e.g., deleted) are silently skipped.
-// Aggregated ClusterRoles (label-selector-based aggregation) are NOT resolved.
-func (r *Resolver) EffectiveRules(ctx context.Context, subject audiciav1alpha1.Subject) ([]ScopedRule, error) {
+// groups are the groups the subject's requests carried; bindings to them count
+// as well. The API server's own default bindings to groups – discovery and
+// self-review for every authenticated user, for example – are left out: every
+// subject has them, and they say nothing about this one.
+//
+// Roles/ClusterRoles that cannot be resolved (e.g., deleted) are silently
+// skipped. An aggregated ClusterRole is resolved like any other: the API
+// server keeps the aggregated rules in the object.
+func (r *Resolver) EffectiveRules(ctx context.Context, subject audiciav1alpha1.Subject, groups ...string) ([]ScopedRule, error) {
 	var result []ScopedRule
+	m := newMatcher(subject, groups)
 
 	// 1. ClusterRoleBindings → cluster-wide scope.
-	clusterRules, err := r.rulesFromClusterRoleBindings(ctx, subject)
+	clusterRules, err := r.rulesFromClusterRoleBindings(ctx, m)
 	if err != nil {
 		return nil, err
 	}
 	result = append(result, clusterRules...)
 
 	// 2. RoleBindings → scoped to the RoleBinding's namespace.
-	nsRules, err := r.rulesFromRoleBindings(ctx, subject)
+	nsRules, err := r.rulesFromRoleBindings(ctx, m)
 	if err != nil {
 		return nil, err
 	}
@@ -58,7 +69,7 @@ func (r *Resolver) EffectiveRules(ctx context.Context, subject audiciav1alpha1.S
 }
 
 // rulesFromClusterRoleBindings collects cluster-wide rules from matching ClusterRoleBindings.
-func (r *Resolver) rulesFromClusterRoleBindings(ctx context.Context, subject audiciav1alpha1.Subject) ([]ScopedRule, error) {
+func (r *Resolver) rulesFromClusterRoleBindings(ctx context.Context, m matcher) ([]ScopedRule, error) {
 	var crbList rbacv1.ClusterRoleBindingList
 	if err := r.client.List(ctx, &crbList); err != nil {
 		return nil, fmt.Errorf("listing ClusterRoleBindings: %w", err)
@@ -67,7 +78,7 @@ func (r *Resolver) rulesFromClusterRoleBindings(ctx context.Context, subject aud
 	var result []ScopedRule
 	for i := range crbList.Items {
 		crb := &crbList.Items[i]
-		if !matchesSubject(crb.Subjects, subject) {
+		if !m.matches(crb.Subjects, crb.Annotations) {
 			continue
 		}
 		rules, err := r.resolveClusterRole(ctx, crb.RoleRef.Name)
@@ -82,7 +93,7 @@ func (r *Resolver) rulesFromClusterRoleBindings(ctx context.Context, subject aud
 }
 
 // rulesFromRoleBindings collects namespace-scoped rules from matching RoleBindings.
-func (r *Resolver) rulesFromRoleBindings(ctx context.Context, subject audiciav1alpha1.Subject) ([]ScopedRule, error) {
+func (r *Resolver) rulesFromRoleBindings(ctx context.Context, m matcher) ([]ScopedRule, error) {
 	var rbList rbacv1.RoleBindingList
 	if err := r.client.List(ctx, &rbList); err != nil {
 		return nil, fmt.Errorf("listing RoleBindings: %w", err)
@@ -91,7 +102,7 @@ func (r *Resolver) rulesFromRoleBindings(ctx context.Context, subject audiciav1a
 	var result []ScopedRule
 	for i := range rbList.Items {
 		rb := &rbList.Items[i]
-		if !matchesSubject(rb.Subjects, subject) {
+		if !m.matches(rb.Subjects, rb.Annotations) {
 			continue
 		}
 		rules := r.resolveRoleRef(ctx, rb.Namespace, rb.RoleRef)
@@ -131,6 +142,39 @@ func (r *Resolver) resolveRole(ctx context.Context, namespace, name string) ([]r
 		return nil, err
 	}
 	return role.Rules, nil
+}
+
+// matcher decides whether a binding applies to a subject, directly or through
+// one of its groups.
+type matcher struct {
+	subject audiciav1alpha1.Subject
+	groups  map[string]bool
+}
+
+func newMatcher(subject audiciav1alpha1.Subject, groups []string) matcher {
+	set := make(map[string]bool, len(groups))
+	for _, g := range groups {
+		set[g] = true
+	}
+	return matcher{subject: subject, groups: set}
+}
+
+// matches reports whether a binding with these subjects and annotations
+// applies: it names the subject, or one of the subject's groups and is not one
+// of the API server's own default bindings.
+func (m matcher) matches(subjects []rbacv1.Subject, annotations map[string]string) bool {
+	if matchesSubject(subjects, m.subject) {
+		return true
+	}
+	if annotations[bootstrapAnnotation] == "true" {
+		return false
+	}
+	for _, s := range subjects {
+		if s.Kind == rbacv1.GroupKind && m.groups[s.Name] {
+			return true
+		}
+	}
+	return false
 }
 
 // matchesSubject checks if any of the binding's subjects match the given Audicia subject.
