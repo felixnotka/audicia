@@ -314,4 +314,5 @@ spec:
 ```
 
 Rules not seen within the retention window are dropped during flush. When the
-max is exceeded, the oldest rules (by `lastSeen`) are dropped first.
+max is exceeded, the oldest rules (by `lastSeen`) are dropped first. A report
+left without rules is no longer written and can be deleted.

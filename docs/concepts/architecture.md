@@ -81,6 +81,11 @@ limits to prevent etcd pressure:
 When a report exceeds `maxRulesPerReport`, the oldest rules (by `lastSeen`) are
 dropped first. Compacted rules are logged before removal.
 
+Rules not seen within the retention window are dropped at the next flush. When a
+subject has no rule left, its report is written once without rules and the
+subject is no longer tracked: the report stays until you delete it, and the
+subject's next request starts a new one. The suggested policy is left as it was.
+
 **Scaling guidance:** A typical microservice generates 5-20 unique rules. A
 namespace with 50 service accounts produces ~50 reports, each typically 5-50KB.
 

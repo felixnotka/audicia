@@ -7,6 +7,20 @@ Major.Minor, and CI auto-increments the patch on each release to `main`.
 
 ---
 
+## 0.6.1
+
+### Fixed
+
+- **A deleted report of an inactive subject came back** – since 0.6.0 the
+  operator reads the existing reports at start, also those whose rules had all
+  passed retention, and kept their subjects for as long as it ran. Their empty
+  reports were written again on every flush, so deleting one lasted at most
+  until the next. A subject with no rule left in retention is now dropped after
+  its report is written once without rules; a deleted report stays deleted
+  until the subject acts again.
+
+---
+
 ## 0.6.0
 
 This release changes what Audicia suggests and how it scores. Access without a
