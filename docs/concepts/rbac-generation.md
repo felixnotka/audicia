@@ -10,12 +10,12 @@ generated, how, and what you can do with it.
 For each subject (ServiceAccount, User, or Group) that appears in the audit log,
 Audicia produces ready-to-apply Kubernetes RBAC manifests:
 
-| Generated Resource   | When                                                           |
-| -------------------- | -------------------------------------------------------------- |
-| `Role`               | Subject accessed namespaced resources                          |
-| `RoleBinding`        | Paired with the Role, scoped to the target namespace           |
-| `ClusterRole`        | Subject accessed cluster-scoped resources or non-resource URLs |
-| `ClusterRoleBinding` | Paired with the ClusterRole                                    |
+| Generated Resource   | When                                                   |
+| -------------------- | ------------------------------------------------------ |
+| `Role`               | Subject accessed namespaced resources                  |
+| `RoleBinding`        | Paired with the Role, scoped to the target namespace   |
+| `ClusterRole`        | Access without a namespace, with `ClusterScopeAllowed` |
+| `ClusterRoleBinding` | Paired with the ClusterRole                            |
 
 These manifests live in `spec.manifests` on the `AudiciaPolicy` CR and can be
 extracted with:
@@ -51,11 +51,11 @@ The aggregator collects deduplicated rules per subject. Each rule captures:
 The [strategy engine](../components/strategy-engine.md) applies configurable
 knobs to shape the RBAC output:
 
-| Knob        | Effect                                                                                                 |
-| ----------- | ------------------------------------------------------------------------------------------------------ |
-| `scopeMode` | `NamespaceStrict` generates per-namespace Roles; `ClusterScopeAllowed` generates a single ClusterRole  |
-| `verbMerge` | `Smart` collapses `get`+`list`+`watch` on the same resource into one rule; `Exact` keeps them separate |
-| `wildcards` | `Forbidden` never uses `*`; `Safe` replaces all-8-verbs with `["*"]`                                   |
+| Knob        | Effect                                                                                                          |
+| ----------- | --------------------------------------------------------------------------------------------------------------- |
+| `scopeMode` | `NamespaceStrict` generates Roles only; `ClusterScopeAllowed` adds a ClusterRole for access without a namespace |
+| `verbMerge` | `Smart` collapses `get`+`list`+`watch` on the same resource into one rule; `Exact` keeps them separate          |
+| `wildcards` | `Forbidden` never uses `*`; `Safe` replaces all-8-verbs with `["*"]`                                            |
 
 ### 3. Rendering
 
@@ -63,8 +63,11 @@ The engine produces complete manifests with:
 
 - **Proper namespace scoping** – A ServiceAccount accessing resources in
   namespaces X and Y gets separate Role + RoleBinding pairs in each namespace
-- **Cluster-scoped separation** – Non-resource URLs (`/metrics`, `/healthz`) and
-  cluster-scoped resources get their own ClusterRole + ClusterRoleBinding
+- **Cluster-scoped separation** – Non-resource URLs (`/metrics`, `/healthz`),
+  cluster-scoped resources and requests across all namespaces never go into a
+  Role. With `ClusterScopeAllowed` they get their own ClusterRole +
+  ClusterRoleBinding; with `NamespaceStrict` the report lists them under
+  `status.notExpressible`
 - **Name sanitization** – Generated names are Kubernetes-safe (lowercase, max 50
   chars)
 - **Standard verbs only** – Only the 8 standard API verbs are emitted;

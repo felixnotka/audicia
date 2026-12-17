@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	goerrors "errors"
 	"fmt"
+	"net/http"
 	"path"
 	"sort"
 	"strings"
@@ -20,6 +21,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	auditv1 "k8s.io/apiserver/pkg/apis/audit/v1"
+	"k8s.io/client-go/discovery"
 	"k8s.io/client-go/tools/events"
 	"k8s.io/client-go/util/retry"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -72,11 +74,17 @@ func pipelineRetryDelay(failures int) time.Duration {
 	return min(d, pipelineRetryMax)
 }
 
+// catalogRefresh is how long the list of served resources is kept before it
+// is read again; it changes only when CRDs or API services come and go.
+const catalogRefresh = 10 * time.Minute
+
 // Reconciler reconciles AudiciaSource objects.
 type Reconciler struct {
 	client.Client
 	Scheme   *runtime.Scheme
 	Resolver *rbac.Resolver
+	// Catalog counts what a wildcard grant opens; nil counts each wildcard once.
+	Catalog  rbac.Catalog
 	Recorder events.EventRecorder
 
 	mu        sync.Mutex
@@ -88,6 +96,10 @@ func SetupWithManager(mgr ctrl.Manager, maxConcurrent int) error {
 	if maxConcurrent < 1 {
 		maxConcurrent = 1
 	}
+	disco, err := discovery.NewDiscoveryClientForConfig(mgr.GetConfig())
+	if err != nil {
+		return fmt.Errorf("creating discovery client: %w", err)
+	}
 	return ctrl.NewControllerManagedBy(mgr).
 		For(&audiciav1alpha1.AudiciaSource{}).
 		Owns(&audiciav1alpha1.AudiciaReport{}).
@@ -97,6 +109,7 @@ func SetupWithManager(mgr ctrl.Manager, maxConcurrent int) error {
 			Client:    mgr.GetClient(),
 			Scheme:    mgr.GetScheme(),
 			Resolver:  rbac.NewResolver(mgr.GetClient()),
+			Catalog:   rbac.NewDiscoveryCatalog(disco, catalogRefresh),
 			Recorder:  mgr.GetEventRecorder("audicia-operator"),
 			pipelines: make(map[types.NamespacedName]*pipelineState),
 		})
@@ -378,6 +391,7 @@ func (r *Reconciler) eventLoop(
 	logger := ctrl.Log.WithName("pipeline").WithValues("source", key)
 	aggregators := make(map[string]*aggregator.Aggregator)
 	subjects := make(map[string]audiciav1alpha1.Subject)
+	r.restoreSubjects(ctx, source, aggregators, subjects, logger)
 
 	checkpointInterval := time.Duration(source.Spec.Checkpoint.IntervalSeconds) * time.Second
 	if checkpointInterval == 0 {
@@ -424,6 +438,52 @@ func (r *Reconciler) eventLoop(
 			dirty = false
 		}
 	}
+}
+
+// restoreSubjects fills the aggregators from the reports the source wrote in
+// an earlier run. Without it, a restart of the operator or of the pipeline
+// starts every report again from nothing, and the next flush replaces what
+// was observed before with what was observed since.
+func (r *Reconciler) restoreSubjects(
+	ctx context.Context,
+	source audiciav1alpha1.AudiciaSource,
+	aggregators map[string]*aggregator.Aggregator,
+	subjects map[string]audiciav1alpha1.Subject,
+	logger logr.Logger,
+) {
+	var reports audiciav1alpha1.AudiciaReportList
+	if err := r.List(ctx, &reports); err != nil {
+		logger.Error(err, "failed to list reports, starting without the earlier observations")
+		return
+	}
+	restored := 0
+	for i := range reports.Items {
+		report := &reports.Items[i]
+		if !reportBelongsTo(source, report) {
+			continue
+		}
+		subject := report.Spec.Subject
+		agg := aggregator.New()
+		agg.Restore(report.Status.ObservedRules, report.Status.EventsProcessed)
+		agg.AddGroups(report.Status.Groups)
+		aggregators[subjectKeyString(subject)] = agg
+		subjects[subjectKeyString(subject)] = subject
+		restored++
+	}
+	if restored > 0 {
+		logger.Info("restored subjects from existing reports", "subjects", restored)
+	}
+}
+
+// reportBelongsTo reports whether report is the one the source writes for the
+// report's subject: same name and namespace as the source would give it, and,
+// in the source's own namespace, controlled by the source.
+func reportBelongsTo(source audiciav1alpha1.AudiciaSource, report *audiciav1alpha1.AudiciaReport) bool {
+	subject := report.Spec.Subject
+	if report.Name != reportNameFor(subject) || report.Namespace != reportNamespaceFor(source, subject) {
+		return false
+	}
+	return report.Namespace != source.Namespace || metav1.IsControlledBy(report, &source)
 }
 
 // processEvent runs a single audit event through filter -> normalizer -> aggregator.
@@ -495,7 +555,8 @@ func (r *Reconciler) processEvent(
 	if !event.RequestReceivedTimestamp.Time.IsZero() {
 		eventTime = event.RequestReceivedTimestamp.Time
 	}
-	aggregators[subjectKey].Add(rule, eventTime)
+	aggregators[subjectKey].Add(rule, eventTime, isDenied(event))
+	aggregators[subjectKey].AddGroups(event.User.Groups)
 
 	metrics.EventsProcessedTotal.WithLabelValues(string(source.Spec.SourceType), "accepted").Inc()
 }
@@ -522,7 +583,7 @@ func (r *Reconciler) flushReports(
 				subject.Name, len(rules)+dropped, dropped)
 		}
 
-		if err := r.flushReport(ctx, source, subject, rules, agg.EventsProcessed(), logger); err != nil {
+		if err := r.flushReport(ctx, source, subject, rules, agg.EventsProcessed(), agg.Groups(), logger); err != nil {
 			if isNamespaceGone(err) {
 				// The subject's namespace was deleted: nothing can be written
 				// for it any more. Forget it; should the namespace come back
@@ -623,9 +684,10 @@ func (r *Reconciler) flushReport(
 	subject audiciav1alpha1.Subject,
 	rules []audiciav1alpha1.ObservedRule,
 	eventsProcessed int64,
+	groups []string,
 	logger logr.Logger,
 ) error {
-	reportName := fmt.Sprintf("report-%s", sanitizeName(subject.Name))
+	reportName := reportNameFor(subject)
 	reportNamespace := reportNamespaceFor(source, subject)
 
 	report := &audiciav1alpha1.AudiciaReport{
@@ -655,7 +717,8 @@ func (r *Reconciler) flushReport(
 		}
 		prevSeverity = currentSeverity(report)
 		before := report.Status.DeepCopy()
-		r.populateReportStatus(ctx, report, subject, rules, eventsProcessed, logger)
+		r.populateReportStatus(ctx, report, subject, rules, eventsProcessed, groups, logger)
+		report.Status.NotExpressible = strategy.NewEngine(source.Spec.PolicyStrategy).NotExpressible(rules)
 		written = created || !reportStatusUnchanged(before, &report.Status)
 		if !written {
 			return nil
@@ -782,6 +845,11 @@ func (r *Reconciler) applyPolicySpec(
 }
 
 // reportNamespaceFor returns the namespace where the report should be written.
+// reportNameFor returns the name of the report for subject.
+func reportNameFor(subject audiciav1alpha1.Subject) string {
+	return "report-" + sanitizeName(subject.Name)
+}
+
 func reportNamespaceFor(source audiciav1alpha1.AudiciaSource, subject audiciav1alpha1.Subject) string {
 	if subject.Kind == audiciav1alpha1.SubjectKindServiceAccount && subject.Namespace != "" {
 		return subject.Namespace
@@ -873,19 +941,21 @@ func (r *Reconciler) populateReportStatus(
 	subject audiciav1alpha1.Subject,
 	rules []audiciav1alpha1.ObservedRule,
 	eventsProcessed int64,
+	groups []string,
 	logger logr.Logger,
 ) {
 	now := metav1.Now()
 	report.Status.ObservedRules = rules
 	report.Status.EventsProcessed = eventsProcessed
+	report.Status.Groups = groups
 	report.Status.LastProcessedTime = &now
 
 	if r.Resolver != nil {
-		effective, err := r.Resolver.EffectiveRules(ctx, subject)
+		effective, err := r.Resolver.EffectiveRules(ctx, subject, groups...)
 		if err != nil {
 			logger.V(1).Info("skipping compliance evaluation", "subject", subject.Name, "error", err)
 		} else {
-			report.Status.Compliance = diff.Evaluate(rules, effective)
+			report.Status.Compliance = diff.Evaluate(rules, effective, r.Catalog)
 		}
 	}
 
@@ -1015,4 +1085,10 @@ func sanitizeName(name string) string {
 	// Remove leading/trailing hyphens.
 	s = strings.Trim(s, "-")
 	return s
+}
+
+// isDenied reports whether the API server refused the request for lack of
+// permission.
+func isDenied(event auditv1.Event) bool {
+	return event.ResponseStatus != nil && event.ResponseStatus.Code == http.StatusForbidden
 }

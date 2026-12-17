@@ -775,7 +775,7 @@ func TestPopulateReportStatus(t *testing.T) {
 		makeObservedRule("pods", "get", "default", time.Now()),
 	}
 
-	r.populateReportStatus(context.Background(), report, subject, rules, 5, logr.Discard())
+	r.populateReportStatus(context.Background(), report, subject, rules, 5, nil, logr.Discard())
 
 	if len(report.Status.ObservedRules) != 1 {
 		t.Errorf("expected 1 observed rule, got %d", len(report.Status.ObservedRules))
@@ -858,7 +858,7 @@ func TestFlushReport(t *testing.T) {
 		makeObservedRule("pods", "get", "default", time.Now()),
 	}
 
-	err := r.flushReport(context.Background(), source, subject, rules, 3, logr.Discard())
+	err := r.flushReport(context.Background(), source, subject, rules, 3, nil, logr.Discard())
 	if err != nil {
 		t.Fatalf("flushReport: %v", err)
 	}
@@ -1154,7 +1154,7 @@ func TestFlushReports(t *testing.T) {
 		aggregators[key].Add(normalizer.CanonicalRule{
 			APIGroup: "", Resource: "pods",
 			Verb: "get", Namespace: "default",
-		}, time.Now())
+		}, time.Now(), false)
 	}
 
 	r.flushReports(context.Background(), types.NamespacedName{Name: "flush-multi-source", Namespace: "default"}, source, engine, aggregators, subjects)
@@ -1195,7 +1195,7 @@ func TestFlushReport_CrossNamespace(t *testing.T) {
 		makeObservedRule("pods", "get", "other-ns", time.Now()),
 	}
 
-	err := r.flushReport(context.Background(), source, subject, rules, 1, logr.Discard())
+	err := r.flushReport(context.Background(), source, subject, rules, 1, nil, logr.Discard())
 	if err != nil {
 		t.Fatalf("flushReport: %v", err)
 	}
@@ -1250,7 +1250,7 @@ func TestPopulateReportStatus_WithResolver(t *testing.T) {
 		makeObservedRule("pods", "get", "default", time.Now()),
 	}
 
-	r.populateReportStatus(context.Background(), report, subject, rules, 1, logr.Discard())
+	r.populateReportStatus(context.Background(), report, subject, rules, 1, nil, logr.Discard())
 
 	if report.Status.Compliance == nil {
 		t.Fatal("expected non-nil compliance (Resolver is set)")
@@ -1674,7 +1674,7 @@ func TestFlushReports_CompactionEvent(t *testing.T) {
 		aggregators[key].Add(normalizer.CanonicalRule{
 			APIGroup: "", Resource: fmt.Sprintf("resource-%d", i),
 			Verb: "get", Namespace: "default",
-		}, now.Add(-time.Duration(i)*time.Minute))
+		}, now.Add(-time.Duration(i)*time.Minute), false)
 	}
 
 	r.flushReports(context.Background(), types.NamespacedName{Name: "compact-source", Namespace: "default"}, source, engine, aggregators, subjects)

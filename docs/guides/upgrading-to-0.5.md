@@ -24,8 +24,8 @@ Upgrading requires deleting the old CRD, which deletes all existing
 - **Observed rules** – The operator re-accumulates rules from the next flush
   cycle. For file mode, it resumes from its checkpoint position. For webhook and
   cloud mode, only new events are captured.
-- **Historical counts** – `firstSeen` timestamps and `count` values reset. The
-  aggregator state is in-memory and lost on operator restart.
+- **Historical counts** – `firstSeen` timestamps and `count` values reset; they
+  were kept only in the reports that go with the old CRD.
 - **Compliance scores** – Regenerated once enough rules accumulate for the diff
   engine to evaluate.
 

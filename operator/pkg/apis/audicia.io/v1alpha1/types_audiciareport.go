@@ -18,10 +18,23 @@ type AudiciaReportStatus struct {
 	// +optional
 	ObservedRules []ObservedRule `json:"observedRules,omitempty"`
 
+	// NotExpressible lists the observed rules the suggested policy leaves out
+	// because only a ClusterRole could grant them – cluster-scoped resources,
+	// requests across all namespaces and non-resource URLs – and the source's
+	// scopeMode is NamespaceStrict.
+	// +optional
+	NotExpressible []ObservedRule `json:"notExpressible,omitempty"`
+
 	// Compliance contains the RBAC drift analysis comparing observed usage
 	// against the subject's effective permissions in the cluster.
 	// +optional
 	Compliance *ComplianceReport `json:"compliance,omitempty"`
+
+	// Groups are the groups the subject's requests carried, as recorded in the
+	// audit events. Grants to these groups count toward the subject's
+	// effective permissions.
+	// +optional
+	Groups []string `json:"groups,omitempty"`
 
 	// EventsProcessed is the total number of audit events that contributed to this report.
 	// +optional

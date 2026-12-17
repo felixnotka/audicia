@@ -7,6 +7,86 @@ Major.Minor, and CI auto-increments the patch on each release to `main`.
 
 ---
 
+## 0.6.0
+
+This release changes what Audicia suggests and how it scores. Access without a
+namespace follows `scopeMode` for every subject, and the compliance score
+counts granted actions, a wildcard weighing as much as it opens – policies and
+scores change on upgrade. Reports keep their history across restarts, count
+grants through the subject's groups and mark denied requests.
+
+**Upgrade:** Helm does not upgrade CRDs. Apply
+`crds/audicia.io_audiciareports.yaml` from the 0.6 chart before upgrading the
+operator.
+
+### Breaking
+
+- **Access without a namespace follows `scopeMode` for every subject** –
+  cluster-scoped resources (`nodes`, `namespaces`, …), requests across all
+  namespaces and non-resource URLs can only be granted by a ClusterRole. They
+  used to land in a Role, where they grant nothing: a ServiceAccount's in its
+  own namespace, a User's or Group's in each namespace it used. ServiceAccounts
+  also got a ClusterRole for non-resource URLs whatever the scope mode, and
+  `ClusterScopeAllowed` put a User's namespaced access into the ClusterRole,
+  widening it to every namespace. Now access observed in a namespace always goes
+  into that namespace's Role. Access without one goes into a ClusterRole with
+  `ClusterScopeAllowed`; with `NamespaceStrict`, the default, it is left out of
+  the policy and listed in the new report field `status.notExpressible`.
+  Policies change accordingly, and names follow one rule for all subjects (see
+  [Strategy Engine](components/strategy-engine.md#names-and-order)). Roles are
+  written in namespace order, so the same rules always give the same manifests.
+- **The score counts actions, not rules** – it was the share of effective rules
+  used, one rule counting as one whatever it covered: `*` on everything with
+  one action used scored 100 Green, five single-resource rules with one used 20
+  Red. The score is now the share of granted actions used – one verb on one
+  resource of one API group, or on one non-resource URL – with a wildcard
+  counted as every action it opens, read from the API server's discovery
+  endpoints. The report gains `compliance.grantedActions`,
+  `compliance.usedActions` and `compliance.wildcardRules`, which lists every
+  grant through a wildcard, used or not. Scores of broad grants drop
+  accordingly.
+
+### Added
+
+- **Denied requests are marked** – each observed rule in a report gains
+  `deniedCount`, how many of its requests the API server refused with 403.
+  Denied requests still count and still go into the suggested policy; a rule
+  whose `deniedCount` equals its `count` was only ever denied, so the policy
+  would grant access the subject does not hold today.
+
+### Changed
+
+- **Dependency updates come as one weekly pull request** – Renovate groups all
+  minor, patch and digest updates into a single pull request on Monday
+  mornings instead of one per group whenever an update appears. Major updates
+  still come one by one.
+- **Kubernetes client libraries to 0.37.4** – `k8s.io/api`, `apimachinery`,
+  `apiserver` and `client-go` move from 0.37.1, `controller-runtime` to 0.25.3.
+  `kubeVersion` is unchanged at `>=1.32.0-0`.
+- **Cloud SDKs and runtime images** – AWS, Azure and GCP ingestor SDKs updated;
+  the operator image runs on `alpine:3.25` and the site image builds on
+  `denoland/deno:2.9.9`.
+
+### Fixed
+
+- **Grants through groups were not resolved** – a binding to a group the
+  subject belongs to counted neither as used nor as excess, and a user whose
+  access all came through groups got no compliance block, although audit events
+  carry the groups. The report now records them in `status.groups` and the
+  resolver counts bindings to them, except the API server's own default
+  bindings to groups such as `system:authenticated`, which every subject has.
+- **A rule with `resourceNames` counted as unused** – and its use as uncovered,
+  so a subject restricted to named objects looked both overprivileged and
+  underprivileged. Such a rule now covers observed actions on its resource and
+  verbs.
+- **A restart lost every report's history** – the observed rules, their counts
+  and `firstSeen` lived only in memory, so after a restart of the operator, an
+  upgrade or a change to the source, the next flush replaced each report with
+  what had been observed since. A pipeline now fills its aggregators from the
+  source's existing reports before the first event and continues them.
+
+---
+
 ## 0.5.3
 
 This release fixes how the operator runs: it wrote every report and policy on

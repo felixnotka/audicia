@@ -60,6 +60,12 @@ type ObservedRule struct {
 	// Count is the number of times this rule was observed.
 	// +kubebuilder:validation:Minimum=1
 	Count int64 `json:"count"`
+
+	// DeniedCount is how many of these requests the API server refused with
+	// 403 Forbidden. Equal to Count, the rule was only ever denied: the
+	// subject asked for access it does not hold.
+	// +optional
+	DeniedCount int64 `json:"deniedCount,omitempty"`
 }
 
 // ComplianceSeverity represents the compliance level.
@@ -94,6 +100,22 @@ type ComplianceReport struct {
 	// These represent permissions being used without explicit RBAC authorization
 	// (possible via aggregated ClusterRoles or other mechanisms not yet resolved).
 	UncoveredCount int32 `json:"uncoveredCount"`
+
+	// GrantedActions is the number of actions the effective rules grant: one
+	// verb on one resource of one API group, or one verb on one non-resource
+	// URL. A wildcard counts as every action it opens on this cluster. The
+	// score is UsedActions out of GrantedActions.
+	// +optional
+	GrantedActions int32 `json:"grantedActions,omitempty"`
+
+	// UsedActions is the number of granted actions observed in use.
+	// +optional
+	UsedActions int32 `json:"usedActions,omitempty"`
+
+	// WildcardRules lists the effective rules that grant through a wildcard in
+	// API groups, resources, verbs or non-resource URLs, whether used or not.
+	// +optional
+	WildcardRules []ComplianceRule `json:"wildcardRules,omitempty"`
 
 	// HasSensitiveExcess is true when excess RBAC grants include sensitive
 	// resources (secrets, nodes, webhookconfigurations, etc.).

@@ -209,7 +209,6 @@ func TestGenerateManifests_SA_CrossNamespace(t *testing.T) {
 // --- ServiceAccount: non-resource URLs get ClusterRole ---
 
 func TestGenerateManifests_SA_NonResourceURL(t *testing.T) {
-	e := defaultEngine()
 	subject := audiciav1alpha1.Subject{
 		Kind: audiciav1alpha1.SubjectKindServiceAccount, Name: "monitoring", Namespace: "monitoring",
 	}
@@ -218,27 +217,36 @@ func TestGenerateManifests_SA_NonResourceURL(t *testing.T) {
 		makeNonResourceRule("/metrics", "get"),
 	}
 
-	manifests, err := e.GenerateManifests(subject, rules)
+	// NamespaceStrict: the Role only; the URL needs a ClusterRole and is left out.
+	manifests, err := defaultEngine().GenerateManifests(subject, rules)
 	if err != nil {
 		t.Fatal(err)
 	}
+	if len(manifests) != 2 || manifestsContain(manifests, "/metrics") || manifestsContain(manifests, "kind: ClusterRole") {
+		t.Errorf("NamespaceStrict: want Role + RoleBinding without /metrics, got:\n%s", strings.Join(manifests, "---\n"))
+	}
 
-	// Should have: Role+Binding in monitoring, ClusterRole+ClusterRoleBinding for /metrics.
+	// ClusterScopeAllowed: Role for pods, ClusterRole for /metrics.
+	manifests, err = NewEngine(audiciav1alpha1.PolicyStrategy{ScopeMode: audiciav1alpha1.ScopeModeClusterScopeAllowed}).GenerateManifests(subject, rules)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if len(manifests) != 4 {
-		t.Fatalf("got %d manifests, want 4", len(manifests))
+		t.Fatalf("ClusterScopeAllowed: got %d manifests, want 4", len(manifests))
 	}
-	if !manifestsContain(manifests, "kind: ClusterRole") {
-		t.Error("expected ClusterRole for non-resource URL")
+	for _, m := range manifests {
+		if strings.Contains(m, "kind: Role\n") && strings.Contains(m, "/metrics") {
+			t.Errorf("non-resource URL in a Role:\n%s", m)
+		}
 	}
-	if !manifestsContain(manifests, "/metrics") {
-		t.Error("expected /metrics in ClusterRole")
+	if missing := manifestsContainAll(manifests, "kind: ClusterRole\n", "name: suggested-monitoring-cluster-role", "/metrics"); len(missing) > 0 {
+		t.Errorf("missing in manifests: %v", missing)
 	}
 }
 
 // --- ServiceAccount: only non-resource URLs ---
 
 func TestGenerateManifests_SA_OnlyNonResourceURLs(t *testing.T) {
-	e := defaultEngine()
 	subject := audiciav1alpha1.Subject{
 		Kind: audiciav1alpha1.SubjectKindServiceAccount, Name: "scraper", Namespace: "monitoring",
 	}
@@ -247,15 +255,25 @@ func TestGenerateManifests_SA_OnlyNonResourceURLs(t *testing.T) {
 		makeNonResourceRule("/healthz", "get"),
 	}
 
-	manifests, err := e.GenerateManifests(subject, rules)
+	manifests, err := defaultEngine().GenerateManifests(subject, rules)
 	if err != nil {
 		t.Fatal(err)
 	}
-
-	if len(manifests) != 2 {
-		t.Fatalf("got %d manifests, want 2 (ClusterRole + ClusterRoleBinding)", len(manifests))
+	if len(manifests) != 0 {
+		t.Errorf("NamespaceStrict: got %d manifests, want none", len(manifests))
 	}
-	if !manifestsContain(manifests, "kind: ClusterRole") {
+	if got := defaultEngine().NotExpressible(rules); len(got) != 2 {
+		t.Errorf("NotExpressible = %d rules, want 2", len(got))
+	}
+
+	manifests, err = NewEngine(audiciav1alpha1.PolicyStrategy{ScopeMode: audiciav1alpha1.ScopeModeClusterScopeAllowed}).GenerateManifests(subject, rules)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(manifests) != 2 || !manifestsContain(manifests, "name: suggested-scraper-role") {
+		t.Fatalf("ClusterScopeAllowed: want ClusterRole + ClusterRoleBinding named suggested-scraper-role, got %d manifests", len(manifests))
+	}
+	if !manifestsContain(manifests, "kind: ClusterRole\n") {
 		t.Error("expected ClusterRole")
 	}
 }
@@ -299,9 +317,11 @@ func TestGenerateManifests_User_NamespaceStrict_ClusterScopedOnly(t *testing.T) 
 	if err != nil {
 		t.Fatal(err)
 	}
-
-	if !manifestsContain(manifests, "kind: ClusterRole") {
-		t.Error("expected ClusterRole for cluster-scoped rules in NamespaceStrict")
+	if len(manifests) != 0 {
+		t.Errorf("got %d manifests, want none: NamespaceStrict allows no ClusterRole", len(manifests))
+	}
+	if got := e.NotExpressible(rules); len(got) != 1 || got[0].Resources[0] != "namespaces" {
+		t.Errorf("NotExpressible = %+v, want the namespaces rule", got)
 	}
 }
 
@@ -335,13 +355,12 @@ func TestGenerateManifests_User_NamespaceStrict_MultiNS(t *testing.T) {
 // --- User: ClusterScopeAllowed ---
 
 func TestGenerateManifests_User_ClusterScopeAllowed(t *testing.T) {
-	e := NewEngine(audiciav1alpha1.PolicyStrategy{
-		ScopeMode: audiciav1alpha1.ScopeModeClusterScopeAllowed,
-	})
+	e := NewEngine(audiciav1alpha1.PolicyStrategy{ScopeMode: audiciav1alpha1.ScopeModeClusterScopeAllowed})
 	subject := audiciav1alpha1.Subject{Kind: audiciav1alpha1.SubjectKindUser, Name: "alice"}
 	rules := []audiciav1alpha1.ObservedRule{
 		makeRule("", "pods", "get", "prod"),
 		makeRule("", "pods", "get", "staging"),
+		makeRule("", "nodes", "list", ""),
 	}
 
 	manifests, err := e.GenerateManifests(subject, rules)
@@ -349,28 +368,36 @@ func TestGenerateManifests_User_ClusterScopeAllowed(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if len(manifests) != 2 {
-		t.Fatalf("got %d manifests, want 2 (ClusterRole + ClusterRoleBinding)", len(manifests))
+	// Access observed in a namespace stays in that namespace's Role; only the
+	// cluster-scoped access goes into the ClusterRole.
+	if len(manifests) != 6 {
+		t.Fatalf("got %d manifests, want 6 (2 Role pairs + ClusterRole pair)", len(manifests))
 	}
-	if !manifestsContain(manifests, "kind: ClusterRole") {
-		t.Error("expected ClusterRole in ClusterScopeAllowed mode")
+	for _, m := range manifests {
+		if strings.Contains(m, "kind: ClusterRole\n") && strings.Contains(m, "pods") {
+			t.Errorf("namespaced access widened to the cluster:\n%s", m)
+		}
 	}
-	if !manifestsContain(manifests, "kind: ClusterRoleBinding") {
-		t.Error("expected ClusterRoleBinding")
+	if missing := manifestsContainAll(manifests,
+		"name: suggested-alice-prod-role", "name: suggested-alice-staging-role",
+		"name: suggested-alice-cluster-role", "kind: ClusterRoleBinding", "nodes"); len(missing) > 0 {
+		t.Errorf("missing in manifests: %v", missing)
+	}
+	if got := e.NotExpressible(rules); len(got) != 0 {
+		t.Errorf("NotExpressible = %+v, want none in ClusterScopeAllowed", got)
 	}
 }
 
 // --- SA ignores ClusterScopeAllowed ---
 
-func TestGenerateManifests_SA_IgnoresClusterScopeAllowed(t *testing.T) {
-	e := NewEngine(audiciav1alpha1.PolicyStrategy{
-		ScopeMode: audiciav1alpha1.ScopeModeClusterScopeAllowed,
-	})
+func TestGenerateManifests_SA_ClusterScopeAllowed(t *testing.T) {
+	e := NewEngine(audiciav1alpha1.PolicyStrategy{ScopeMode: audiciav1alpha1.ScopeModeClusterScopeAllowed})
 	subject := audiciav1alpha1.Subject{
 		Kind: audiciav1alpha1.SubjectKindServiceAccount, Name: "backend", Namespace: "prod",
 	}
 	rules := []audiciav1alpha1.ObservedRule{
 		makeRule("", "pods", "get", "prod"),
+		makeRule("", "namespaces", "list", ""),
 	}
 
 	manifests, err := e.GenerateManifests(subject, rules)
@@ -378,12 +405,16 @@ func TestGenerateManifests_SA_IgnoresClusterScopeAllowed(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// SA should still get per-namespace Roles, not a ClusterRole.
-	if manifestsContain(manifests, "kind: ClusterRole") {
-		t.Error("SA should not get ClusterRole even in ClusterScopeAllowed mode")
+	// The scope mode applies to ServiceAccounts as to every other subject.
+	if missing := manifestsContainAll(manifests,
+		"kind: Role\n", "name: suggested-backend-role", "namespace: prod",
+		"kind: ClusterRole\n", "name: suggested-backend-cluster-role"); len(missing) > 0 {
+		t.Errorf("missing in manifests: %v", missing)
 	}
-	if !manifestsContain(manifests, "kind: Role") {
-		t.Error("SA should get Role")
+	for _, m := range manifests {
+		if strings.Contains(m, "kind: Role\n") && strings.Contains(m, "namespaces") {
+			t.Errorf("cluster-scoped access in a Role, where it grants nothing:\n%s", m)
+		}
 	}
 }
 
@@ -895,62 +926,34 @@ func TestHasAllStandardVerbs_SupersetTrue(t *testing.T) {
 	}
 }
 
-// --- groupByNamespace ---
+// --- splitByScope ---
 
-func TestGroupByNamespace_Basic(t *testing.T) {
+func TestSplitByScope(t *testing.T) {
+	urlWithNamespace := makeNonResourceRule("/metrics", "get")
+	urlWithNamespace.Namespace = "monitoring"
 	rules := []audiciav1alpha1.ObservedRule{
 		makeRule("", "pods", "get", "prod"),
-		makeRule("", "pods", "get", "staging"),
-		makeRule("", "configmaps", "get", "prod"),
+		makeRule("", "pods", "list", ""), // across all namespaces
+		makeRule("", "nodes", "get", ""),
+		makeNonResourceRule("/healthz", "get"),
+		urlWithNamespace,
 	}
-	grouped := groupByNamespace(rules, "prod")
-	if len(grouped["prod"]) != 2 {
-		t.Errorf("prod rules = %d, want 2", len(grouped["prod"]))
+	namespaced, clusterWide := splitByScope(rules)
+	if len(namespaced) != 1 || len(namespaced["prod"]) != 1 {
+		t.Errorf("namespaced = %v, want only prod with 1 rule", namespaced)
 	}
-	if len(grouped["staging"]) != 1 {
-		t.Errorf("staging rules = %d, want 1", len(grouped["staging"]))
-	}
-}
-
-func TestGroupByNamespace_EmptyNSDefaultsToHome(t *testing.T) {
-	rules := []audiciav1alpha1.ObservedRule{
-		makeRule("", "namespaces", "list", ""), // cluster-scoped resource
-	}
-	grouped := groupByNamespace(rules, "monitoring")
-	if len(grouped["monitoring"]) != 1 {
-		t.Errorf("expected empty-ns resource to default to home ns, got groups: %v", grouped)
+	if len(clusterWide) != 4 {
+		t.Errorf("clusterWide = %d rules, want 4 (all-namespace list, nodes, two URLs)", len(clusterWide))
 	}
 }
 
-func TestGroupByNamespace_NonResourceURLKeepsEmptyNS(t *testing.T) {
-	rules := []audiciav1alpha1.ObservedRule{
-		makeNonResourceRule("/metrics", "get"),
-	}
-	grouped := groupByNamespace(rules, "monitoring")
-	if len(grouped[""]) != 1 {
-		t.Errorf("expected non-resource URL to stay in empty-ns group, got groups: %v", grouped)
-	}
-}
-
-// --- roleKindForNamespace ---
-
-func TestRoleKindForNamespace(t *testing.T) {
-	if got := roleKindForNamespace(""); got != "ClusterRole" {
-		t.Errorf("got %q, want ClusterRole", got)
-	}
-	if got := roleKindForNamespace("default"); got != "Role" {
-		t.Errorf("got %q, want Role", got)
-	}
-}
-
-func TestGenerateManifests_SA_ClusterScopedDefaultsToHomeNS(t *testing.T) {
+func TestGenerateManifests_SA_ClusterScopedNotInHomeRole(t *testing.T) {
 	e := defaultEngine()
 	subject := audiciav1alpha1.Subject{
 		Kind: audiciav1alpha1.SubjectKindServiceAccount, Name: "watcher", Namespace: "monitoring",
 	}
-	// A cluster-scoped watch (empty namespace) for a resource rule
-	// should be assigned to the SA's home namespace.
 	rules := []audiciav1alpha1.ObservedRule{
+		makeRule("", "configmaps", "get", "monitoring"),
 		makeRule("", "namespaces", "list", ""), // cluster-scoped
 	}
 
@@ -959,13 +962,13 @@ func TestGenerateManifests_SA_ClusterScopedDefaultsToHomeNS(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Since it's a resource rule (not a non-resource URL), it should be
-	// assigned to the home namespace "monitoring" and become a Role.
-	if !manifestsContain(manifests, "kind: Role") {
-		t.Error("expected Role (cluster-scoped resource defaults to home namespace for SA)")
+	// A Role cannot grant a cluster-scoped resource; NamespaceStrict leaves it
+	// out and the report lists it.
+	if manifestsContain(manifests, "namespaces") {
+		t.Errorf("cluster-scoped resource written into a Role:\n%s", strings.Join(manifests, "---\n"))
 	}
-	if !manifestsContain(manifests, "namespace: monitoring") {
-		t.Error("expected namespace: monitoring")
+	if got := e.NotExpressible(rules); len(got) != 1 {
+		t.Errorf("NotExpressible = %d rules, want 1", len(got))
 	}
 }
 
@@ -1078,6 +1081,7 @@ func TestGenerateManifests_User_NamespaceStrict_MultiNS_WithClusterRules(t *test
 		makeRule("", "pods", "get", "prod"),
 		makeRule("", "pods", "get", "staging"),
 		makeRule("", "namespaces", "list", ""), // cluster-scoped
+		makeNonResourceRule("/version", "get"),
 	}
 
 	manifests, err := e.GenerateManifests(subject, rules)
@@ -1085,45 +1089,69 @@ func TestGenerateManifests_User_NamespaceStrict_MultiNS_WithClusterRules(t *test
 		t.Fatal(err)
 	}
 
-	// Should get 4 manifests: Role+Binding for prod, Role+Binding for staging.
-	// Cluster rules are merged into each namespace's Role.
+	// Role+Binding for prod and staging; the cluster-wide rules go into
+	// neither, they are listed as not expressible.
 	if len(manifests) != 4 {
 		t.Fatalf("got %d manifests, want 4", len(manifests))
 	}
+	if manifestsContain(manifests, "namespaces") || manifestsContain(manifests, "/version") {
+		t.Errorf("cluster-wide rule written into a Role:\n%s", strings.Join(manifests, "---\n"))
+	}
+	if got := e.NotExpressible(rules); len(got) != 2 {
+		t.Errorf("NotExpressible = %d rules, want 2", len(got))
+	}
+}
 
-	// Both namespace Roles (not RoleBindings) should contain the cluster-scoped
-	// "namespaces" resource. Use "kind: Role\n" to avoid matching RoleBindings
-	// which also contain "kind: Role" inside their roleRef block.
-	for _, m := range manifests {
-		if strings.Contains(m, "kind: Role\n") && !strings.Contains(m, "kind: RoleBinding") {
-			if !strings.Contains(m, "namespaces") {
-				t.Errorf("namespace Role should contain cluster-scoped 'namespaces' resource.\nManifest:\n%s", m)
-			}
+func TestGenerateManifests_User_MultiNS_StableOrder(t *testing.T) {
+	e := NewEngine(audiciav1alpha1.PolicyStrategy{ScopeMode: audiciav1alpha1.ScopeModeClusterScopeAllowed})
+	subject := audiciav1alpha1.Subject{Kind: audiciav1alpha1.SubjectKindUser, Name: "alice"}
+	rules := []audiciav1alpha1.ObservedRule{
+		makeRule("", "pods", "get", "prod"),
+		makeRule("", "pods", "get", "staging"),
+		makeRule("", "pods", "get", "dev"),
+		makeRule("", "nodes", "get", ""),
+	}
+	first, err := e.GenerateManifests(subject, rules)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 30; i++ {
+		again, _ := e.GenerateManifests(subject, rules)
+		if strings.Join(again, "---") != strings.Join(first, "---") {
+			t.Fatalf("run %d produced a different order", i)
 		}
+	}
+	if !strings.Contains(first[0], "namespace: dev") {
+		t.Errorf("first manifest should be the dev Role, got:\n%s", first[0])
 	}
 }
 
 // --- User: only cluster-scoped rules in multi-NS path ---
 
 func TestGenerateManifests_User_NamespaceStrict_OnlyClusterRules(t *testing.T) {
-	e := defaultEngine()
 	subject := audiciav1alpha1.Subject{Kind: audiciav1alpha1.SubjectKindUser, Name: "admin"}
 	rules := []audiciav1alpha1.ObservedRule{
 		makeRule("", "namespaces", "list", ""),
 		makeRule("", "nodes", "get", ""),
 	}
 
-	manifests, err := e.GenerateManifests(subject, rules)
+	manifests, err := defaultEngine().GenerateManifests(subject, rules)
 	if err != nil {
 		t.Fatal(err)
 	}
-
-	// All cluster-scoped, single group → ClusterRole + ClusterRoleBinding.
-	if len(manifests) != 2 {
-		t.Fatalf("got %d manifests, want 2", len(manifests))
+	if len(manifests) != 0 {
+		t.Errorf("NamespaceStrict: got %d manifests, want none", len(manifests))
 	}
-	if !manifestsContain(manifests, "kind: ClusterRole") {
-		t.Error("expected ClusterRole for cluster-scoped only rules")
+
+	manifests, err = NewEngine(audiciav1alpha1.PolicyStrategy{ScopeMode: audiciav1alpha1.ScopeModeClusterScopeAllowed}).GenerateManifests(subject, rules)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(manifests) != 2 {
+		t.Fatalf("ClusterScopeAllowed: got %d manifests, want 2", len(manifests))
+	}
+	if missing := manifestsContainAll(manifests, "kind: ClusterRole\n", "name: suggested-admin-role"); len(missing) > 0 {
+		t.Errorf("missing in manifests: %v", missing)
 	}
 }
 

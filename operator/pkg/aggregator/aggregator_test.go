@@ -1,12 +1,14 @@
 package aggregator
 
 import (
+	"reflect"
 	"sync"
 	"testing"
 	"time"
 
 	audiciav1alpha1 "github.com/felixnotka/audicia/operator/pkg/apis/audicia.io/v1alpha1"
 	"github.com/felixnotka/audicia/operator/pkg/normalizer"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
 func TestNew(t *testing.T) {
@@ -30,7 +32,7 @@ func TestAdd_SingleRule(t *testing.T) {
 		Resource:  "pods",
 		Verb:      "get",
 		Namespace: "default",
-	}, now)
+	}, now, false)
 
 	rules := agg.Rules()
 	if len(rules) != 1 {
@@ -71,9 +73,9 @@ func TestAdd_Deduplication(t *testing.T) {
 		Namespace: "default",
 	}
 
-	agg.Add(rule, t1)
-	agg.Add(rule, t2)
-	agg.Add(rule, t3)
+	agg.Add(rule, t1, false)
+	agg.Add(rule, t2, false)
+	agg.Add(rule, t3, false)
 
 	rules := agg.Rules()
 	if len(rules) != 1 {
@@ -99,8 +101,8 @@ func TestAdd_FirstSeenLastSeenTracking(t *testing.T) {
 		Namespace: "default",
 	}
 
-	agg.Add(rule, t1)
-	agg.Add(rule, t2)
+	agg.Add(rule, t1, false)
+	agg.Add(rule, t2, false)
 
 	rules := agg.Rules()
 	if len(rules) != 1 {
@@ -118,9 +120,9 @@ func TestAdd_DifferentVerbsAreSeparateRules(t *testing.T) {
 	agg := New()
 	now := time.Now()
 
-	agg.Add(normalizer.CanonicalRule{Resource: "pods", Verb: "get", Namespace: "default"}, now)
-	agg.Add(normalizer.CanonicalRule{Resource: "pods", Verb: "list", Namespace: "default"}, now)
-	agg.Add(normalizer.CanonicalRule{Resource: "pods", Verb: "watch", Namespace: "default"}, now)
+	agg.Add(normalizer.CanonicalRule{Resource: "pods", Verb: "get", Namespace: "default"}, now, false)
+	agg.Add(normalizer.CanonicalRule{Resource: "pods", Verb: "list", Namespace: "default"}, now, false)
+	agg.Add(normalizer.CanonicalRule{Resource: "pods", Verb: "watch", Namespace: "default"}, now, false)
 
 	rules := agg.Rules()
 	if len(rules) != 3 {
@@ -132,8 +134,8 @@ func TestAdd_DifferentNamespacesAreSeparateRules(t *testing.T) {
 	agg := New()
 	now := time.Now()
 
-	agg.Add(normalizer.CanonicalRule{Resource: "pods", Verb: "get", Namespace: "prod"}, now)
-	agg.Add(normalizer.CanonicalRule{Resource: "pods", Verb: "get", Namespace: "staging"}, now)
+	agg.Add(normalizer.CanonicalRule{Resource: "pods", Verb: "get", Namespace: "prod"}, now, false)
+	agg.Add(normalizer.CanonicalRule{Resource: "pods", Verb: "get", Namespace: "staging"}, now, false)
 
 	rules := agg.Rules()
 	if len(rules) != 2 {
@@ -148,7 +150,7 @@ func TestAdd_NonResourceURL(t *testing.T) {
 	agg.Add(normalizer.CanonicalRule{
 		NonResourceURL: "/metrics",
 		Verb:           "get",
-	}, now)
+	}, now, false)
 
 	rules := agg.Rules()
 	if len(rules) != 1 {
@@ -170,10 +172,10 @@ func TestRules_DeterministicSort(t *testing.T) {
 	now := time.Now()
 
 	// Add in reverse order.
-	agg.Add(normalizer.CanonicalRule{APIGroup: "apps", Resource: "deployments", Verb: "list", Namespace: "prod"}, now)
-	agg.Add(normalizer.CanonicalRule{APIGroup: "", Resource: "pods", Verb: "get", Namespace: "default"}, now)
-	agg.Add(normalizer.CanonicalRule{APIGroup: "", Resource: "configmaps", Verb: "get", Namespace: "default"}, now)
-	agg.Add(normalizer.CanonicalRule{APIGroup: "", Resource: "pods", Verb: "get", Namespace: "prod"}, now)
+	agg.Add(normalizer.CanonicalRule{APIGroup: "apps", Resource: "deployments", Verb: "list", Namespace: "prod"}, now, false)
+	agg.Add(normalizer.CanonicalRule{APIGroup: "", Resource: "pods", Verb: "get", Namespace: "default"}, now, false)
+	agg.Add(normalizer.CanonicalRule{APIGroup: "", Resource: "configmaps", Verb: "get", Namespace: "default"}, now, false)
+	agg.Add(normalizer.CanonicalRule{APIGroup: "", Resource: "pods", Verb: "get", Namespace: "prod"}, now, false)
 
 	rules := agg.Rules()
 	if len(rules) != 4 {
@@ -212,7 +214,7 @@ func TestAdd_ConcurrentSafety(t *testing.T) {
 					Resource:  "pods",
 					Verb:      "get",
 					Namespace: "default",
-				}, now)
+				}, now, false)
 			}
 		}(g)
 	}
@@ -234,9 +236,9 @@ func TestAdd_MixedResourceAndNonResource(t *testing.T) {
 	agg := New()
 	now := time.Now()
 
-	agg.Add(normalizer.CanonicalRule{Resource: "pods", Verb: "get", Namespace: "default"}, now)
-	agg.Add(normalizer.CanonicalRule{NonResourceURL: "/metrics", Verb: "get"}, now)
-	agg.Add(normalizer.CanonicalRule{NonResourceURL: "/healthz", Verb: "get"}, now)
+	agg.Add(normalizer.CanonicalRule{Resource: "pods", Verb: "get", Namespace: "default"}, now, false)
+	agg.Add(normalizer.CanonicalRule{NonResourceURL: "/metrics", Verb: "get"}, now, false)
+	agg.Add(normalizer.CanonicalRule{NonResourceURL: "/healthz", Verb: "get"}, now, false)
 
 	rules := agg.Rules()
 	if len(rules) != 3 {
@@ -317,8 +319,8 @@ func TestAdd_DifferentAPIGroupsAreSeparate(t *testing.T) {
 	agg := New()
 	now := time.Now()
 
-	agg.Add(normalizer.CanonicalRule{APIGroup: "", Resource: "deployments", Verb: "get", Namespace: "default"}, now)
-	agg.Add(normalizer.CanonicalRule{APIGroup: "apps", Resource: "deployments", Verb: "get", Namespace: "default"}, now)
+	agg.Add(normalizer.CanonicalRule{APIGroup: "", Resource: "deployments", Verb: "get", Namespace: "default"}, now, false)
+	agg.Add(normalizer.CanonicalRule{APIGroup: "apps", Resource: "deployments", Verb: "get", Namespace: "default"}, now, false)
 
 	rules := agg.Rules()
 	if len(rules) != 2 {
@@ -330,8 +332,8 @@ func TestAdd_ResourceVsNonResourceAreSeparate(t *testing.T) {
 	agg := New()
 	now := time.Now()
 
-	agg.Add(normalizer.CanonicalRule{Resource: "pods", Verb: "get", Namespace: "default"}, now)
-	agg.Add(normalizer.CanonicalRule{NonResourceURL: "/metrics", Verb: "get"}, now)
+	agg.Add(normalizer.CanonicalRule{Resource: "pods", Verb: "get", Namespace: "default"}, now, false)
+	agg.Add(normalizer.CanonicalRule{NonResourceURL: "/metrics", Verb: "get"}, now, false)
 
 	rules := agg.Rules()
 	if len(rules) != 2 {
@@ -346,13 +348,113 @@ func TestAdd_LastSeen_UpdatesCorrectly(t *testing.T) {
 
 	rule := normalizer.CanonicalRule{Resource: "pods", Verb: "get", Namespace: "default"}
 
-	agg.Add(rule, t1)
-	agg.Add(rule, t2)
+	agg.Add(rule, t1, false)
+	agg.Add(rule, t2, false)
 
 	rules := agg.Rules()
 	// LastSeen is always overwritten by the most recent Add call,
 	// even if that timestamp is earlier (not a max operation).
 	if !rules[0].LastSeen.Time.Equal(t2) {
 		t.Errorf("LastSeen = %v, want %v (always overwrites with latest Add call)", rules[0].LastSeen.Time, t2)
+	}
+}
+
+func TestRestore_RoundTripsRules(t *testing.T) {
+	first := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+	src := New()
+	src.Add(normalizer.CanonicalRule{Resource: "pods", Verb: "get", Namespace: "default"}, first, false)
+	src.Add(normalizer.CanonicalRule{Resource: "pods", Verb: "get", Namespace: "default"}, first.Add(time.Hour), false)
+	src.Add(normalizer.CanonicalRule{NonResourceURL: "/healthz", Verb: "get"}, first, false)
+
+	agg := New()
+	agg.Restore(src.Rules(), src.EventsProcessed())
+
+	if !reflect.DeepEqual(agg.Rules(), src.Rules()) {
+		t.Errorf("restored rules differ:\n got %+v\nwant %+v", agg.Rules(), src.Rules())
+	}
+	if agg.EventsProcessed() != 3 {
+		t.Errorf("EventsProcessed = %d, want 3", agg.EventsProcessed())
+	}
+}
+
+func TestRestore_NewObservationsMergeIntoRestoredRules(t *testing.T) {
+	first := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+	later := first.Add(24 * time.Hour)
+	agg := New()
+	agg.Restore([]audiciav1alpha1.ObservedRule{{
+		APIGroups: []string{""}, Resources: []string{"pods"}, Verbs: []string{"get"},
+		Namespace: "default", FirstSeen: metav1.NewTime(first), LastSeen: metav1.NewTime(first), Count: 5,
+	}}, 5)
+
+	agg.Add(normalizer.CanonicalRule{Resource: "pods", Verb: "get", Namespace: "default"}, later, false)
+
+	rules := agg.Rules()
+	if len(rules) != 1 {
+		t.Fatalf("got %d rules, want 1", len(rules))
+	}
+	if rules[0].Count != 6 {
+		t.Errorf("Count = %d, want 6", rules[0].Count)
+	}
+	if !rules[0].FirstSeen.Time.Equal(first) {
+		t.Errorf("FirstSeen = %v, want %v", rules[0].FirstSeen, first)
+	}
+	if !rules[0].LastSeen.Time.Equal(later) {
+		t.Errorf("LastSeen = %v, want %v", rules[0].LastSeen, later)
+	}
+	if agg.EventsProcessed() != 6 {
+		t.Errorf("EventsProcessed = %d, want 6", agg.EventsProcessed())
+	}
+}
+
+func TestRestore_SplitsRulesWithSeveralEntries(t *testing.T) {
+	seen := metav1.NewTime(time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC))
+	agg := New()
+	agg.Restore([]audiciav1alpha1.ObservedRule{
+		{APIGroups: []string{"", "apps"}, Resources: []string{"pods"}, Verbs: []string{"get", "list"},
+			Namespace: "default", FirstSeen: seen, LastSeen: seen, Count: 2},
+		{APIGroups: []string{}, Resources: []string{}, NonResourceURLs: []string{"/healthz", "/livez"},
+			Verbs: []string{"get"}, FirstSeen: seen, LastSeen: seen, Count: 1},
+	}, 3)
+
+	rules := agg.Rules()
+	if len(rules) != 6 {
+		t.Fatalf("got %d rules, want 6 (2 groups x 2 verbs + 2 URLs): %+v", len(rules), rules)
+	}
+	for _, r := range rules {
+		if len(r.Verbs) != 1 || len(r.NonResourceURLs)+len(r.Resources) != 1 {
+			t.Errorf("rule not split into one verb and one target: %+v", r)
+		}
+	}
+}
+
+func TestGroups_DeduplicatedAndSorted(t *testing.T) {
+	agg := New()
+	agg.AddGroups([]string{"system:authenticated", "devs"})
+	agg.AddGroups([]string{"devs", "ops"})
+	agg.AddGroups(nil)
+	if got, want := agg.Groups(), []string{"devs", "ops", "system:authenticated"}; !reflect.DeepEqual(got, want) {
+		t.Errorf("Groups = %v, want %v", got, want)
+	}
+}
+
+func TestAdd_CountsDeniedRequests(t *testing.T) {
+	agg := New()
+	now := time.Now()
+	pods := normalizer.CanonicalRule{Resource: "pods", Verb: "get", Namespace: "default"}
+	secrets := normalizer.CanonicalRule{Resource: "secrets", Verb: "get", Namespace: "default"}
+	agg.Add(pods, now, false)
+	agg.Add(pods, now, true)
+	agg.Add(secrets, now, true)
+	agg.Add(secrets, now, true)
+
+	got := map[string][2]int64{}
+	for _, r := range agg.Rules() {
+		got[r.Resources[0]] = [2]int64{r.Count, r.DeniedCount}
+	}
+	if got["pods"] != [2]int64{2, 1} {
+		t.Errorf("pods count/denied = %v, want [2 1]", got["pods"])
+	}
+	if got["secrets"] != [2]int64{2, 2} {
+		t.Errorf("secrets count/denied = %v, want [2 2] (only ever denied)", got["secrets"])
 	}
 }

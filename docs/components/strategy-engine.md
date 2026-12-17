@@ -35,13 +35,16 @@ spec:
 
 ### Scope Mode
 
-Controls whether the engine generates namespace-scoped Roles or cluster-wide
-ClusterRoles.
+Access observed in a namespace always becomes a `Role` + `RoleBinding` in that
+namespace. Access observed without one – cluster-scoped resources such as
+`nodes` or `namespaces`, requests across all namespaces, and non-resource URLs
+such as `/metrics` – can only be granted by a `ClusterRole`. The scope mode
+decides what happens to it, for every kind of subject.
 
-| Mode                        | Behavior                                                                                                                                                                                                                                                                                                           |
-| --------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `NamespaceStrict` (default) | Generates per-namespace `Role` + `RoleBinding` pairs. When a subject has both namespaced and cluster-scoped rules, the cluster-scoped rules are merged into each namespace's Role. When a subject has **only** cluster-scoped rules (no namespaced activity), a `ClusterRole` + `ClusterRoleBinding` is generated. |
-| `ClusterScopeAllowed`       | Emits a single `ClusterRole` + `ClusterRoleBinding` covering everything.                                                                                                                                                                                                                                           |
+| Mode                        | Behavior                                                                                                                                                                      |
+| --------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `NamespaceStrict` (default) | Generates no `ClusterRole`. Access without a namespace is left out of the policy and listed in the report under `status.notExpressible`, so it stays visible.                 |
+| `ClusterScopeAllowed`       | Access without a namespace goes into one `ClusterRole` + `ClusterRoleBinding`. Access observed in a namespace still goes into that namespace's `Role`, never the ClusterRole. |
 
 ### Verb Merge
 
@@ -80,22 +83,14 @@ Controls whether generated rules include `resourceNames` constraints.
 The engine generates complete, `kubectl apply`-ready YAML depending on the
 subject type and scope mode:
 
-### ServiceAccount Subjects
+### Names and Order
 
-ServiceAccounts get per-namespace `Role` + `RoleBinding` pairs in each target
-namespace they access. Cluster-scoped rules (non-resource URLs like `/metrics`,
-`/healthz`) are emitted as a separate `ClusterRole` + `ClusterRoleBinding`.
-
-If a ServiceAccount accesses resources in namespaces X and Y, it gets separate
-Role + RoleBinding in each namespace.
-
-### User/Group Subjects
-
-Depends on scope mode:
-
-- **NamespaceStrict:** Generates per-namespace Roles, similar to
-  ServiceAccounts.
-- **ClusterScopeAllowed:** Generates a single ClusterRole + ClusterRoleBinding.
+A subject that accesses namespaces X and Y gets a Role + RoleBinding in each,
+in namespace order. A policy with a single Role or ClusterRole names it
+`suggested-<subject>-role`. With several, Roles are named
+`suggested-<subject>-<namespace>-role` – except a ServiceAccount's Role in its
+own namespace, which keeps `suggested-<subject>-role` – and the ClusterRole
+`suggested-<subject>-cluster-role`. Bindings use the same names with `-binding`.
 
 ### Output Properties
 

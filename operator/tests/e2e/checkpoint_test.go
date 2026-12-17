@@ -69,6 +69,9 @@ func TestCheckpointResume(t *testing.T) {
 	checkpointOffset := src.Status.FileOffset
 	t.Logf("checkpoint fileOffset: %d", checkpointOffset)
 
+	// Everything phase 1 flushed before the restart.
+	beforeRestart := getPolicyReport(ctx, t, reportName, ns).Status.EventsProcessed
+
 	// Kill the operator pod.
 	deleteOperatorPod(ctx, t)
 	t.Log("operator pod restarted")
@@ -82,18 +85,15 @@ func TestCheckpointResume(t *testing.T) {
 		}
 	})
 
-	// After pod restart, the in-memory aggregator starts fresh, so EventsProcessed
-	// reflects only what the new pipeline run processed (not cumulative).
-	// We verify the checkpoint worked by checking:
-	// 1. The report still exists and has observed rules (pipeline recovered)
+	// The new pipeline starts from the report phase 1 left, so EventsProcessed
+	// keeps counting. We verify:
+	// 1. The report counts the events of both phases (history kept)
 	// 2. The FileOffset advanced past the pre-restart checkpoint
-	// 3. The new EventsProcessed is small (not a full replay from offset 0)
-
-	// Wait for the new pipeline to process events and update the report.
+	// 3. EventsProcessed is small (not a full replay from offset 0)
 	report = waitForPolicyReportCondition(ctx, t, reportName, ns, func(r *audiciav1alpha1.AudiciaReport) bool {
-		return r.Status.EventsProcessed > 0 && r.Status.LastProcessedTime != nil
+		return r.Status.EventsProcessed >= beforeRestart+3
 	}, defaultTimeout)
-	t.Logf("phase 2: %d events processed by new pipeline", report.Status.EventsProcessed)
+	t.Logf("phase 2: %d events processed in total (%d before the restart)", report.Status.EventsProcessed, beforeRestart)
 
 	// The report should still have observed rules (data isn't lost).
 	if len(report.Status.ObservedRules) == 0 {

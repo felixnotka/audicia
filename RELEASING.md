@@ -64,6 +64,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/). Each release ent
 
 | Audicia Version | Kubernetes Versions | Audit Event Versions |
 |-----------------|---------------------|----------------------|
+| v0.6.x          | 1.32 and later      | `audit.k8s.io/v1`    |
 | v0.5.x          | 1.32 and later      | `audit.k8s.io/v1`    |
 
 The chart declares `kubeVersion: >=1.32.0-0`. The E2E tests run on the Kubernetes version of the kind release the CI uses.

@@ -16,7 +16,10 @@ For each subject (ServiceAccount, User, or Group), Audicia:
 2. Lists all **RoleBindings** – filters by subject match – resolves each
    referenced Role or ClusterRole into PolicyRules scoped to the RoleBinding's
    namespace.
-3. Returns a flat list of `ScopedRule` entries (PolicyRule + Namespace).
+3. Counts bindings to the groups the subject's requests carried – recorded in
+   `status.groups` – as well, except the API server's own default bindings to
+   groups such as `system:authenticated`, which every subject has.
+4. Returns a flat list of `ScopedRule` entries (PolicyRule + Namespace).
 
 This uses the controller-runtime informer cache, so it's fast and doesn't hit
 the API server directly.
@@ -24,7 +27,7 @@ the API server directly.
 ### Step 2: Diff Against Observed Usage
 
 The diff engine is a pure function:
-`Evaluate(observed, effective) → ComplianceReport`.
+`Evaluate(observed, effective, catalog) → ComplianceReport`.
 
 For each effective rule, it checks: **was this permission exercised by any
 observed action?**
@@ -34,17 +37,28 @@ observed action?**
   overprivilege. Each excess rule is listed in `compliance.excessRules` so you
   can see exactly which permissions are unused.
 - **Uncovered**: An observed action that isn't covered by any effective rule
-  (may indicate aggregated ClusterRoles or other mechanisms the resolver doesn't
-  handle). Each uncovered rule is listed in `compliance.uncoveredRules`.
+  (may indicate a grant the resolver doesn't see). Each uncovered rule is listed
+  in `compliance.uncoveredRules`.
 
 ### Step 3: Calculate Score
 
 ```
-Score = usedEffective / totalEffective × 100
+Score = usedActions / grantedActions × 100
 ```
 
-Both numerator and denominator use the same unit (effective rules) to avoid
-inflation when a single broad rule covers many observed actions.
+The unit is the **action**: one verb on one resource of one API group, or one
+verb on one non-resource URL. `grantedActions` counts what the effective rules
+grant, `usedActions` how many of those were observed in use; both are in the
+report.
+
+A wildcard counts as every action it opens on this cluster. The operator reads
+the resources the API server serves, and the verbs each supports, from its
+discovery endpoints (refreshed every 10 minutes), so `*` in `apiGroups`,
+`resources` or `verbs` is weighed by what it actually covers. A rule granting
+`*` on everything with one action used scores close to 0; five single-resource
+rules with one used score 20. A rule is never counted as more used than it
+grants, and a cluster-wide rule used in several namespaces counts each action
+once.
 
 ## Severity Thresholds
 
@@ -65,15 +79,17 @@ inflation when a single broad rule covers many observed actions.
 
 ### Wildcard Handling
 
-- `*` in verbs, resources, or apiGroups matches everything.
-- A single effective rule with `resources: ["*"]` covers all observed resource
-  types.
+- `*` in verbs, resources, or apiGroups matches everything; `*/scale` matches
+  the `scale` subresource of every resource.
+- For the score, a wildcard counts as every action it opens (see above).
+- Every effective rule that grants through a wildcard is listed in
+  `compliance.wildcardRules`, whether it was used or not.
 
 ### ResourceNames
 
-Effective rules constrained by `resourceNames` are treated as **NOT** covering
-general observed actions. This is conservative – audit events don't capture
-which specific resource instance was accessed, so we can't confirm the match.
+An effective rule restricted to `resourceNames` covers observed actions on its
+resource and verbs. Observed rules carry no object names, and a request the API
+server allowed only through such a rule was made on one of those names.
 
 ### Non-Resource URLs
 
@@ -98,24 +114,26 @@ resources are:
 
 ## Example
 
-A ServiceAccount `backend` in namespace `my-team` has a broad Role granting
-access to pods, configmaps, secrets, services, and deployments. But audit logs
-show it only accesses pods and configmaps.
+A ServiceAccount `backend` in namespace `my-team` has a broad Role granting 12
+actions on pods, configmaps, secrets, services, and deployments. Audit logs show
+it uses three of them: `get` and `list` on pods and `get` on configmaps.
 
 ```
 $ kubectl get areport -n my-team -o wide
 NAME              SUBJECT    KIND             COMPLIANCE   SCORE   AGE   NEEDED   EXCESS   UNGRANTED   SENSITIVE   AUDIT EVENTS
-report-backend    backend    ServiceAccount   Red          40      1h    2        3        0           true        150
+report-backend    backend    ServiceAccount   Red          25      1h    2        3        0           true        150
 ```
 
 ```yaml
 status:
   compliance:
-    score: 40
+    score: 25
     severity: Red
     usedCount: 2
     excessCount: 3
     uncoveredCount: 0
+    grantedActions: 12
+    usedActions: 3
     excessRules:
       - apiGroups: [""]
         resources: ["secrets"]
@@ -134,8 +152,8 @@ status:
     lastEvaluatedTime: "2026-02-20T12:00:00Z"
 ```
 
-This tells you: the SA uses only 2 of its 5 granted permissions, and has unused
-access to secrets, services, and deployments. The `excessRules` list shows
+This tells you: the SA uses 3 of its 12 granted actions, and has unused access
+to secrets, services, and deployments. The `excessRules` list shows
 exactly which permissions to remove.
 
 ## Edge Cases

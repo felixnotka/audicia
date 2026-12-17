@@ -80,31 +80,42 @@ For the suggested RBAC manifests, see the companion
 
 ## status.observedRules[]
 
-| Field                             | Type      | Description                               |
-| --------------------------------- | --------- | ----------------------------------------- |
-| `observedRules[].apiGroups`       | string[]  | API groups (e.g., `""`, `apps`)           |
-| `observedRules[].resources`       | string[]  | Resources (e.g., `pods`, `deployments`)   |
-| `observedRules[].verbs`           | string[]  | Observed verbs (e.g., `get`, `list`)      |
-| `observedRules[].nonResourceURLs` | string[]  | Non-resource URL paths (e.g., `/metrics`) |
-| `observedRules[].namespace`       | string    | Namespace where access was observed       |
-| `observedRules[].firstSeen`       | date-time | When first observed                       |
-| `observedRules[].lastSeen`        | date-time | When last observed                        |
-| `observedRules[].count`           | int64     | Total matching audit events               |
+| Field                             | Type      | Description                                                                          |
+| --------------------------------- | --------- | ------------------------------------------------------------------------------------ |
+| `observedRules[].apiGroups`       | string[]  | API groups (e.g., `""`, `apps`)                                                      |
+| `observedRules[].resources`       | string[]  | Resources (e.g., `pods`, `deployments`)                                              |
+| `observedRules[].verbs`           | string[]  | Observed verbs (e.g., `get`, `list`)                                                 |
+| `observedRules[].nonResourceURLs` | string[]  | Non-resource URL paths (e.g., `/metrics`)                                            |
+| `observedRules[].namespace`       | string    | Namespace where access was observed                                                  |
+| `observedRules[].firstSeen`       | date-time | When first observed                                                                  |
+| `observedRules[].lastSeen`        | date-time | When last observed                                                                   |
+| `observedRules[].count`           | int64     | Total matching audit events                                                          |
+| `observedRules[].deniedCount`     | int64     | Of those, requests refused with 403; equal to `count`, the rule was only ever denied |
+
+## status.notExpressible[]
+
+The observed rules the suggested policy leaves out because only a ClusterRole
+could grant them – cluster-scoped resources, requests across all namespaces and
+non-resource URLs – while the source's `scopeMode` is `NamespaceStrict`. Same
+fields as `observedRules[]`; empty with `ClusterScopeAllowed`.
 
 ## status.compliance
 
-| Field                           | Type             | Description                                         |
-| ------------------------------- | ---------------- | --------------------------------------------------- |
-| `compliance.score`              | int32            | Compliance score (0-100, higher is better)          |
-| `compliance.severity`           | string           | `Green` (>= 80), `Yellow` (>= 50), `Red` (< 50)     |
-| `compliance.usedCount`          | int32            | Effective rules that were observed in use           |
-| `compliance.excessCount`        | int32            | Effective rules never observed (overprivilege)      |
-| `compliance.uncoveredCount`     | int32            | Observed actions not covered by any effective rule  |
-| `compliance.excessRules[]`      | ComplianceRule[] | The specific excess RBAC rules (details below)      |
-| `compliance.uncoveredRules[]`   | ComplianceRule[] | The specific uncovered observed rules               |
-| `compliance.hasSensitiveExcess` | bool             | True when excess grants include sensitive resources |
-| `compliance.sensitiveExcess`    | string[]         | Sensitive resources with unused grants (detail)     |
-| `compliance.lastEvaluatedTime`  | date-time        | When compliance was last evaluated                  |
+| Field                           | Type             | Description                                              |
+| ------------------------------- | ---------------- | -------------------------------------------------------- |
+| `compliance.score`              | int32            | `usedActions` / `grantedActions` × 100                   |
+| `compliance.severity`           | string           | `Green` (>= 80), `Yellow` (>= 50), `Red` (< 50)          |
+| `compliance.usedCount`          | int32            | Effective rules that were observed in use                |
+| `compliance.excessCount`        | int32            | Effective rules never observed (overprivilege)           |
+| `compliance.uncoveredCount`     | int32            | Observed actions not covered by any effective rule       |
+| `compliance.grantedActions`     | int32            | Actions the effective rules grant, wildcards expanded    |
+| `compliance.usedActions`        | int32            | Granted actions observed in use                          |
+| `compliance.wildcardRules[]`    | ComplianceRule[] | Effective rules granting through a wildcard, used or not |
+| `compliance.excessRules[]`      | ComplianceRule[] | The specific excess RBAC rules (details below)           |
+| `compliance.uncoveredRules[]`   | ComplianceRule[] | The specific uncovered observed rules                    |
+| `compliance.hasSensitiveExcess` | bool             | True when excess grants include sensitive resources      |
+| `compliance.sensitiveExcess`    | string[]         | Sensitive resources with unused grants (detail)          |
+| `compliance.lastEvaluatedTime`  | date-time        | When compliance was last evaluated                       |
 
 ### ComplianceRule
 
@@ -121,11 +132,12 @@ permission:
 
 ## status (top-level)
 
-| Field                      | Type        | Description                                  |
-| -------------------------- | ----------- | -------------------------------------------- |
-| `status.eventsProcessed`   | int64       | Total audit events processed for this report |
-| `status.lastProcessedTime` | date-time   | Timestamp of the most recent processed event |
-| `status.conditions[]`      | Condition[] | Standard Kubernetes conditions (`Ready`)     |
+| Field                      | Type        | Description                                                                                  |
+| -------------------------- | ----------- | -------------------------------------------------------------------------------------------- |
+| `status.eventsProcessed`   | int64       | Total audit events processed for this report                                                 |
+| `status.groups`            | string[]    | Groups the subject's requests carried; grants to them count toward its effective permissions |
+| `status.lastProcessedTime` | date-time   | Timestamp of the most recent processed event                                                 |
+| `status.conditions[]`      | Condition[] | Standard Kubernetes conditions (`Ready`)                                                     |
 
 The operator writes a report only when its content changed – new rules, new
 counts or last-seen times, a different compliance result. `lastProcessedTime`
