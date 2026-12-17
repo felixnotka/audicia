@@ -80,16 +80,17 @@ For the suggested RBAC manifests, see the companion
 
 ## status.observedRules[]
 
-| Field                             | Type      | Description                               |
-| --------------------------------- | --------- | ----------------------------------------- |
-| `observedRules[].apiGroups`       | string[]  | API groups (e.g., `""`, `apps`)           |
-| `observedRules[].resources`       | string[]  | Resources (e.g., `pods`, `deployments`)   |
-| `observedRules[].verbs`           | string[]  | Observed verbs (e.g., `get`, `list`)      |
-| `observedRules[].nonResourceURLs` | string[]  | Non-resource URL paths (e.g., `/metrics`) |
-| `observedRules[].namespace`       | string    | Namespace where access was observed       |
-| `observedRules[].firstSeen`       | date-time | When first observed                       |
-| `observedRules[].lastSeen`        | date-time | When last observed                        |
-| `observedRules[].count`           | int64     | Total matching audit events               |
+| Field                             | Type      | Description                                                                          |
+| --------------------------------- | --------- | ------------------------------------------------------------------------------------ |
+| `observedRules[].apiGroups`       | string[]  | API groups (e.g., `""`, `apps`)                                                      |
+| `observedRules[].resources`       | string[]  | Resources (e.g., `pods`, `deployments`)                                              |
+| `observedRules[].verbs`           | string[]  | Observed verbs (e.g., `get`, `list`)                                                 |
+| `observedRules[].nonResourceURLs` | string[]  | Non-resource URL paths (e.g., `/metrics`)                                            |
+| `observedRules[].namespace`       | string    | Namespace where access was observed                                                  |
+| `observedRules[].firstSeen`       | date-time | When first observed                                                                  |
+| `observedRules[].lastSeen`        | date-time | When last observed                                                                   |
+| `observedRules[].count`           | int64     | Total matching audit events                                                          |
+| `observedRules[].deniedCount`     | int64     | Of those, requests refused with 403; equal to `count`, the rule was only ever denied |
 
 ## status.notExpressible[]
 

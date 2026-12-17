@@ -39,6 +39,14 @@ Major.Minor, and CI auto-increments the patch on each release to `main`.
   grant through a wildcard, used or not. Scores of broad grants drop
   accordingly.
 
+### Added
+
+- **Denied requests are marked** – each observed rule in a report gains
+  `deniedCount`, how many of its requests the API server refused with 403.
+  Denied requests still count and still go into the suggested policy; a rule
+  whose `deniedCount` equals its `count` was only ever denied, so the policy
+  would grant access the subject does not hold today.
+
 ### Fixed
 
 - **Grants through groups were not resolved** – a binding to a group the

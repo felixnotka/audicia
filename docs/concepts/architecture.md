@@ -43,8 +43,12 @@ regardless of HTTP status code:
 
 - **Allowed requests (2xx)** – The primary source of truth for right-sizing
   permissions.
-- **Denied requests (403)** – Shows what access is needed but missing.
-- **Other errors (4xx, 5xx)** – Generally excluded from policy generation.
+- **Denied requests (403)** – Shows what access is needed but missing. They
+  count like allowed ones and also in the rule's `deniedCount`; a rule whose
+  `deniedCount` equals its `count` was only ever denied, so the suggested
+  policy would grant something the subject does not hold today.
+- **Other responses (4xx, 5xx)** – Counted like any other request; the status
+  code is not read.
 
 ### Required Audit Level
 
