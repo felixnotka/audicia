@@ -378,6 +378,7 @@ func (r *Reconciler) eventLoop(
 	logger := ctrl.Log.WithName("pipeline").WithValues("source", key)
 	aggregators := make(map[string]*aggregator.Aggregator)
 	subjects := make(map[string]audiciav1alpha1.Subject)
+	r.restoreSubjects(ctx, source, aggregators, subjects, logger)
 
 	checkpointInterval := time.Duration(source.Spec.Checkpoint.IntervalSeconds) * time.Second
 	if checkpointInterval == 0 {
@@ -424,6 +425,51 @@ func (r *Reconciler) eventLoop(
 			dirty = false
 		}
 	}
+}
+
+// restoreSubjects fills the aggregators from the reports the source wrote in
+// an earlier run. Without it, a restart of the operator or of the pipeline
+// starts every report again from nothing, and the next flush replaces what
+// was observed before with what was observed since.
+func (r *Reconciler) restoreSubjects(
+	ctx context.Context,
+	source audiciav1alpha1.AudiciaSource,
+	aggregators map[string]*aggregator.Aggregator,
+	subjects map[string]audiciav1alpha1.Subject,
+	logger logr.Logger,
+) {
+	var reports audiciav1alpha1.AudiciaReportList
+	if err := r.List(ctx, &reports); err != nil {
+		logger.Error(err, "failed to list reports, starting without the earlier observations")
+		return
+	}
+	restored := 0
+	for i := range reports.Items {
+		report := &reports.Items[i]
+		if !reportBelongsTo(source, report) {
+			continue
+		}
+		subject := report.Spec.Subject
+		agg := aggregator.New()
+		agg.Restore(report.Status.ObservedRules, report.Status.EventsProcessed)
+		aggregators[subjectKeyString(subject)] = agg
+		subjects[subjectKeyString(subject)] = subject
+		restored++
+	}
+	if restored > 0 {
+		logger.Info("restored subjects from existing reports", "subjects", restored)
+	}
+}
+
+// reportBelongsTo reports whether report is the one the source writes for the
+// report's subject: same name and namespace as the source would give it, and,
+// in the source's own namespace, controlled by the source.
+func reportBelongsTo(source audiciav1alpha1.AudiciaSource, report *audiciav1alpha1.AudiciaReport) bool {
+	subject := report.Spec.Subject
+	if report.Name != reportNameFor(subject) || report.Namespace != reportNamespaceFor(source, subject) {
+		return false
+	}
+	return report.Namespace != source.Namespace || metav1.IsControlledBy(report, &source)
 }
 
 // processEvent runs a single audit event through filter -> normalizer -> aggregator.
@@ -625,7 +671,7 @@ func (r *Reconciler) flushReport(
 	eventsProcessed int64,
 	logger logr.Logger,
 ) error {
-	reportName := fmt.Sprintf("report-%s", sanitizeName(subject.Name))
+	reportName := reportNameFor(subject)
 	reportNamespace := reportNamespaceFor(source, subject)
 
 	report := &audiciav1alpha1.AudiciaReport{
@@ -782,6 +828,11 @@ func (r *Reconciler) applyPolicySpec(
 }
 
 // reportNamespaceFor returns the namespace where the report should be written.
+// reportNameFor returns the name of the report for subject.
+func reportNameFor(subject audiciav1alpha1.Subject) string {
+	return "report-" + sanitizeName(subject.Name)
+}
+
 func reportNamespaceFor(source audiciav1alpha1.AudiciaSource, subject audiciav1alpha1.Subject) string {
 	if subject.Kind == audiciav1alpha1.SubjectKindServiceAccount && subject.Namespace != "" {
 		return subject.Namespace

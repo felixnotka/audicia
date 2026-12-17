@@ -57,6 +57,14 @@ source are garbage collected by Kubernetes.
 
 ## Event Loop
 
+Before the first event, the pipeline fills its aggregators from the reports
+the source wrote in an earlier run: the observed rules with their `count`,
+`firstSeen` and `lastSeen`, and `eventsProcessed`. A restart of the operator,
+an upgrade or a spec change therefore continues the reports instead of starting
+them again from nothing. A report counts as the source's when it has the name
+and namespace the source would give it and, in the source's own namespace, is
+controlled by the source.
+
 Each pipeline goroutine runs an event loop that multiplexes three concerns in a
 single `select` statement:
 
@@ -141,6 +149,7 @@ resumes from the last checkpoint.
 | `compactRules`                | Two-phase retention: first drops rules older than `retentionDays`, then truncates by count down to `maxRulesPerReport`.                 |
 | `flushReport` / `flushPolicy` | Write path. Creates or updates the `AudiciaReport` CRD (observed rules + compliance) and `AudiciaPolicy` CRD (suggested manifests).     |
 | `populateReportStatus`        | Invokes `EffectiveRules` and `diff.Evaluate` to compute the compliance score, then sets all status fields on the report.                |
+| `restoreSubjects`             | Fills the aggregators from the source's existing reports when a pipeline starts, so a restart keeps what was observed.                  |
 | `eventLoop`                   | Multiplexes event processing, periodic flush cycles, and graceful shutdown into a single select loop.                                   |
 
 ---
