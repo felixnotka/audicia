@@ -702,6 +702,7 @@ func (r *Reconciler) flushReport(
 		prevSeverity = currentSeverity(report)
 		before := report.Status.DeepCopy()
 		r.populateReportStatus(ctx, report, subject, rules, eventsProcessed, logger)
+		report.Status.NotExpressible = strategy.NewEngine(source.Spec.PolicyStrategy).NotExpressible(rules)
 		written = created || !reportStatusUnchanged(before, &report.Status)
 		if !written {
 			return nil

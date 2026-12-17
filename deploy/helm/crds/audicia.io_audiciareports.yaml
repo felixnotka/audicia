@@ -327,6 +327,66 @@ spec:
                   event for this subject.
                 format: date-time
                 type: string
+              notExpressible:
+                description: |-
+                  NotExpressible lists the observed rules the suggested policy leaves out
+                  because only a ClusterRole could grant them – cluster-scoped resources,
+                  requests across all namespaces and non-resource URLs – and the source's
+                  scopeMode is NamespaceStrict.
+                items:
+                  description: ObservedRule represents a single observed RBAC rule
+                    with metadata.
+                  properties:
+                    apiGroups:
+                      description: APIGroups is the list of API groups for this rule.
+                      items:
+                        type: string
+                      type: array
+                    count:
+                      description: Count is the number of times this rule was observed.
+                      format: int64
+                      minimum: 1
+                      type: integer
+                    firstSeen:
+                      description: FirstSeen is when this rule was first observed.
+                      format: date-time
+                      type: string
+                    lastSeen:
+                      description: LastSeen is when this rule was last observed.
+                      format: date-time
+                      type: string
+                    namespace:
+                      description: |-
+                        Namespace is the namespace where this rule was observed.
+                        Empty for cluster-scoped resources or non-resource URLs.
+                      type: string
+                    nonResourceURLs:
+                      description: |-
+                        NonResourceURLs is the list of non-resource URLs (e.g., "/metrics").
+                        Mutually exclusive with APIGroups/Resources.
+                      items:
+                        type: string
+                      type: array
+                    resources:
+                      description: Resources is the list of resources (including subresources
+                        like "pods/exec").
+                      items:
+                        type: string
+                      type: array
+                    verbs:
+                      description: Verbs is the list of verbs observed.
+                      items:
+                        type: string
+                      type: array
+                  required:
+                  - apiGroups
+                  - count
+                  - firstSeen
+                  - lastSeen
+                  - resources
+                  - verbs
+                  type: object
+                type: array
               observedRules:
                 description: ObservedRules is the structured list of observed RBAC
                   rules for this subject.

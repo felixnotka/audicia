@@ -9,6 +9,26 @@ Major.Minor, and CI auto-increments the patch on each release to `main`.
 
 ## 0.6.0
 
+### Breaking
+
+- **Access without a namespace follows `scopeMode` for every subject** –
+  cluster-scoped resources (`nodes`, `namespaces`, …), requests across all
+  namespaces and non-resource URLs can only be granted by a ClusterRole. They
+  used to land in a Role, where they grant nothing: a ServiceAccount's in its
+  own namespace, a User's or Group's in each namespace it used. ServiceAccounts
+  also got a ClusterRole for non-resource URLs whatever the scope mode, and
+  `ClusterScopeAllowed` put a User's namespaced access into the ClusterRole,
+  widening it to every namespace. Now access observed in a namespace always goes
+  into that namespace's Role. Access without one goes into a ClusterRole with
+  `ClusterScopeAllowed`; with `NamespaceStrict`, the default, it is left out of
+  the policy and listed in the new report field `status.notExpressible`.
+  Policies change accordingly, and names follow one rule for all subjects (see
+  [Strategy Engine](components/strategy-engine.md#names-and-order)). Roles are
+  written in namespace order, so the same rules always give the same manifests.
+  **Upgrade:** Helm does not upgrade CRDs; apply
+  `crds/audicia.io_audiciareports.yaml` from the 0.6 chart before upgrading the
+  operator.
+
 ### Fixed
 
 - **A restart lost every report's history** – the observed rules, their counts

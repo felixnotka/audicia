@@ -58,6 +58,13 @@ func NewEngine(ps audiciav1alpha1.PolicyStrategy) *Engine {
 }
 
 // GenerateManifests produces rendered RBAC YAML from observed rules and subject.
+//
+// Rules observed in a namespace become a Role and RoleBinding in that
+// namespace. Rules observed without one – cluster-scoped resources, requests
+// across all namespaces and non-resource URLs – can only be granted by a
+// ClusterRole: they become a ClusterRole and ClusterRoleBinding when the scope
+// mode is ClusterScopeAllowed and are left out otherwise. NotExpressible
+// returns the rules left out. The same holds for every kind of subject.
 func (e *Engine) GenerateManifests(subject audiciav1alpha1.Subject, rules []audiciav1alpha1.ObservedRule) ([]string, error) {
 	if len(rules) == 0 {
 		return nil, nil
@@ -72,139 +79,80 @@ func (e *Engine) GenerateManifests(subject audiciav1alpha1.Subject, rules []audi
 	// Collapse to wildcard when all verbs observed in Safe mode.
 	filteredRules = e.applyWildcards(filteredRules)
 
-	// ServiceAccounts: group rules by namespace and generate per-namespace
-	// Role+RoleBinding pairs. A SA in namespace X may access resources in
-	// namespaces Y and Z, so we need a Role in each target namespace.
-	if subject.Kind == audiciav1alpha1.SubjectKindServiceAccount {
-		return e.generatePerNamespace(subject, filteredRules), nil
+	namespaced, clusterWide := splitByScope(filteredRules)
+	if !e.allowsClusterRole() {
+		clusterWide = nil
 	}
 
-	// ClusterScopeAllowed mode: emit one ClusterRole for everything.
-	if e.ScopeMode == audiciav1alpha1.ScopeModeClusterScopeAllowed {
-		return e.generateSingleScope("ClusterRole", "", subject, filteredRules), nil
+	namespaces := make([]string, 0, len(namespaced))
+	for ns := range namespaced {
+		namespaces = append(namespaces, ns)
 	}
+	sort.Strings(namespaces)
 
-	// NamespaceStrict mode for Users/Groups: group rules by namespace and generate
-	// one Role+RoleBinding per namespace. Cluster-scoped rules (empty namespace,
-	// non-resource URLs) get a ClusterRole only if no namespaced rules exist;
-	// otherwise they are merged into each namespace's Role.
-	grouped := make(map[string][]audiciav1alpha1.ObservedRule)
-	for _, r := range filteredRules {
-		grouped[r.Namespace] = append(grouped[r.Namespace], r)
-	}
+	// One pair keeps the plain name; with several, each name says its scope.
+	single := len(namespaces) == 1 && len(clusterWide) == 0 ||
+		len(namespaces) == 0 && len(clusterWide) > 0
 
-	// Single namespace (or only cluster-scoped): simple path.
-	if len(grouped) == 1 {
-		for ns, nsRules := range grouped {
-			kind := "Role"
-			if ns == "" {
-				kind = "ClusterRole"
-			}
-			return e.generateSingleScope(kind, ns, subject, nsRules), nil
-		}
-	}
-
-	// Multiple namespaces: generate per-namespace Role+RoleBinding pairs.
 	var manifests []string
-	clusterRules := grouped[""]
-	delete(grouped, "")
-
-	for ns, nsRules := range grouped {
-		// Merge cluster-scoped rules into each namespace Role.
-		// Copy nsRules to avoid mutating the original slice's backing array.
-		allRules := make([]audiciav1alpha1.ObservedRule, 0, len(nsRules)+len(clusterRules))
-		allRules = append(allRules, nsRules...)
-		allRules = append(allRules, clusterRules...)
-		nameBase := fmt.Sprintf("suggested-%s-%s", sanitizeForName(subject.Name), ns)
-		roleName := nameBase + "-role"
-
-		manifests = append(manifests, e.renderRole("Role", roleName, ns, allRules))
-		manifests = append(manifests, e.renderBinding("Role", roleName, ns, subject))
+	for _, ns := range namespaces {
+		roleName := roleNameFor(subject, ns, single)
+		manifests = append(manifests,
+			e.renderRole("Role", roleName, ns, namespaced[ns]),
+			e.renderBinding("Role", roleName, ns, subject))
 	}
-
-	// Only cluster-scoped rules with no namespaced rules.
-	if len(grouped) == 0 && len(clusterRules) > 0 {
-		return e.generateSingleScope("ClusterRole", "", subject, clusterRules), nil
+	if len(clusterWide) > 0 {
+		roleName := fmt.Sprintf("suggested-%s-cluster-role", sanitizeForName(subject.Name))
+		if single {
+			roleName = fmt.Sprintf("suggested-%s-role", sanitizeForName(subject.Name))
+		}
+		manifests = append(manifests,
+			e.renderRole("ClusterRole", roleName, "", clusterWide),
+			e.renderBinding("ClusterRole", roleName, "", subject))
 	}
-
 	return manifests, nil
 }
 
-// generateSingleScope renders a single Role/ClusterRole + Binding pair.
-func (e *Engine) generateSingleScope(kind, namespace string, subject audiciav1alpha1.Subject, rules []audiciav1alpha1.ObservedRule) []string {
-	roleName := fmt.Sprintf("suggested-%s-role", sanitizeForName(subject.Name))
-	return []string{
-		e.renderRole(kind, roleName, namespace, rules),
-		e.renderBinding(kind, roleName, namespace, subject),
+// NotExpressible returns the observed rules that GenerateManifests leaves out:
+// access observed without a namespace, when the scope mode allows no
+// ClusterRole.
+func (e *Engine) NotExpressible(rules []audiciav1alpha1.ObservedRule) []audiciav1alpha1.ObservedRule {
+	if e.allowsClusterRole() {
+		return nil
 	}
+	_, clusterWide := splitByScope(rules)
+	return clusterWide
 }
 
-// generatePerNamespace groups rules by their observed namespace and generates
-// one Role+RoleBinding per target namespace. Cluster-scoped rules (empty
-// namespace) and non-resource URLs get a ClusterRole.
-func (e *Engine) generatePerNamespace(subject audiciav1alpha1.Subject, rules []audiciav1alpha1.ObservedRule) []string {
-	grouped := groupByNamespace(rules, subject.Namespace)
-
-	// Single namespace: simple path.
-	if len(grouped) == 1 {
-		for ns, nsRules := range grouped {
-			kind := roleKindForNamespace(ns)
-			return e.generateSingleScope(kind, ns, subject, nsRules)
-		}
-	}
-
-	var manifests []string
-
-	// Non-resource URLs (namespace key "") get a ClusterRole.
-	if clusterRules, ok := grouped[""]; ok {
-		nameBase := fmt.Sprintf("suggested-%s-cluster", sanitizeForName(subject.Name))
-		roleName := nameBase + "-role"
-		manifests = append(manifests, e.renderRole("ClusterRole", roleName, "", clusterRules))
-		manifests = append(manifests, e.renderBinding("ClusterRole", roleName, "", subject))
-		delete(grouped, "")
-	}
-
-	// Sort namespace keys for deterministic output.
-	nsKeys := make([]string, 0, len(grouped))
-	for ns := range grouped {
-		nsKeys = append(nsKeys, ns)
-	}
-	sort.Strings(nsKeys)
-
-	for _, ns := range nsKeys {
-		nsRules := grouped[ns]
-		nameBase := fmt.Sprintf("suggested-%s", sanitizeForName(subject.Name))
-		if ns != subject.Namespace {
-			nameBase = fmt.Sprintf("suggested-%s-%s", sanitizeForName(subject.Name), sanitizeForName(ns))
-		}
-		roleName := nameBase + "-role"
-		manifests = append(manifests, e.renderRole("Role", roleName, ns, nsRules))
-		manifests = append(manifests, e.renderBinding("Role", roleName, ns, subject))
-	}
-
-	return manifests
+func (e *Engine) allowsClusterRole() bool {
+	return e.ScopeMode == audiciav1alpha1.ScopeModeClusterScopeAllowed
 }
 
-// groupByNamespace partitions rules by namespace, defaulting cluster-scoped
-// resource rules to the subject's home namespace.
-func groupByNamespace(rules []audiciav1alpha1.ObservedRule, homeNS string) map[string][]audiciav1alpha1.ObservedRule {
-	grouped := make(map[string][]audiciav1alpha1.ObservedRule)
+// splitByScope separates rules observed in a namespace, keyed by namespace,
+// from rules that only a ClusterRole can grant. A non-resource URL is never
+// namespaced, whatever namespace the rule carries.
+func splitByScope(rules []audiciav1alpha1.ObservedRule) (map[string][]audiciav1alpha1.ObservedRule, []audiciav1alpha1.ObservedRule) {
+	namespaced := make(map[string][]audiciav1alpha1.ObservedRule)
+	var clusterWide []audiciav1alpha1.ObservedRule
 	for _, r := range rules {
-		ns := r.Namespace
-		if ns == "" && len(r.NonResourceURLs) == 0 {
-			ns = homeNS
+		if r.Namespace == "" || len(r.NonResourceURLs) > 0 {
+			clusterWide = append(clusterWide, r)
+			continue
 		}
-		grouped[ns] = append(grouped[ns], r)
+		namespaced[r.Namespace] = append(namespaced[r.Namespace], r)
 	}
-	return grouped
+	return namespaced, clusterWide
 }
 
-// roleKindForNamespace returns "ClusterRole" for cluster-scoped (empty ns) or "Role" otherwise.
-func roleKindForNamespace(ns string) string {
-	if ns == "" {
-		return "ClusterRole"
+// roleNameFor names the Role in namespace ns. A ServiceAccount's Role in its
+// own namespace, and the only Role of a policy, keep the plain name.
+func roleNameFor(subject audiciav1alpha1.Subject, ns string, single bool) string {
+	base := fmt.Sprintf("suggested-%s", sanitizeForName(subject.Name))
+	home := subject.Kind == audiciav1alpha1.SubjectKindServiceAccount && ns == subject.Namespace
+	if single || home {
+		return base + "-role"
 	}
-	return "Role"
+	return fmt.Sprintf("%s-%s-role", base, sanitizeForName(ns))
 }
 
 // sanitizeForName produces a Kubernetes-name-safe string.

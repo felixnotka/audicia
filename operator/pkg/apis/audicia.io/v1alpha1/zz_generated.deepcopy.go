@@ -231,6 +231,13 @@ func (in *AudiciaReportStatus) DeepCopyInto(out *AudiciaReportStatus) {
 			(*in)[i].DeepCopyInto(&(*out)[i])
 		}
 	}
+	if in.NotExpressible != nil {
+		in, out := &in.NotExpressible, &out.NotExpressible
+		*out = make([]ObservedRule, len(*in))
+		for i := range *in {
+			(*in)[i].DeepCopyInto(&(*out)[i])
+		}
+	}
 	if in.Compliance != nil {
 		in, out := &in.Compliance, &out.Compliance
 		*out = new(ComplianceReport)

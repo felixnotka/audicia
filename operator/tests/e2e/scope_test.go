@@ -17,10 +17,11 @@ import (
 	audiciav1alpha1 "github.com/felixnotka/audicia/operator/pkg/apis/audicia.io/v1alpha1"
 )
 
-// TestScopeMode verifies that PolicyStrategy.ScopeMode controls the kind of
+// TestScopeMode verifies that PolicyStrategy.ScopeMode decides what happens to
+// access observed without a namespace:
 // RBAC manifests generated for non-SA subjects (users/groups).
-// - ClusterScopeAllowed → ClusterRole + ClusterRoleBinding
-// - NamespaceStrict     → Role + RoleBinding (when all rules are namespaced)
+// - ClusterScopeAllowed → ClusterRole + ClusterRoleBinding for it, Roles for the rest
+// - NamespaceStrict     → Roles only; the report lists it as not expressible
 func TestScopeMode(t *testing.T) {
 	t.Run("ClusterScopeAllowed", testScopeModeClusterAllowed)
 	t.Run("NamespaceStrict", testScopeModeNamespaceStrict)
@@ -52,12 +53,14 @@ func testScopeModeClusterAllowed(t *testing.T) {
 	httpClient, webhookURL := setupScopeWebhookClient(t)
 	waitForWebhookReady(t, httpClient, webhookURL)
 
-	// Inject events attributed to a regular user (not a ServiceAccount).
-	// The strategy engine uses ScopeMode only for non-SA subjects.
+	// Namespaced access plus one cluster-scoped request.
 	events := buildAuditEvents(userName, ns, []auditAction{
 		{resource: "pods", verb: "get"},
 		{resource: "pods", verb: "list"},
 	})
+	events.Items = append(events.Items, buildAuditEvents(userName, "", []auditAction{
+		{resource: "nodes", verb: "list"},
+	}).Items...)
 	postAuditEvents(t, httpClient, webhookURL, events)
 
 	// Wait for the report to be created.
@@ -67,20 +70,30 @@ func testScopeModeClusterAllowed(t *testing.T) {
 	// Wait for the corresponding AudiciaPolicy with manifests.
 	policyName := expectedPolicyName(userName)
 	policy := waitForAudiciaPolicy(ctx, t, policyName, ns, func(p *audiciav1alpha1.AudiciaPolicy) bool {
-		return len(p.Spec.Manifests) > 0
+		return strings.Contains(strings.Join(p.Spec.Manifests, "\n"), "nodes")
 	}, defaultTimeout)
 
 	manifests := strings.Join(policy.Spec.Manifests, "\n---\n")
 
-	// ClusterScopeAllowed + User: should produce ClusterRole + ClusterRoleBinding.
-	if !strings.Contains(manifests, "kind: ClusterRole\n") {
-		t.Error("expected ClusterRole in ClusterScopeAllowed mode for user")
-	}
+	// The cluster-scoped request goes into a ClusterRole, the namespaced ones
+	// stay in a Role.
 	if !strings.Contains(manifests, "kind: ClusterRoleBinding\n") {
-		t.Error("expected ClusterRoleBinding in ClusterScopeAllowed mode for user")
+		t.Error("expected ClusterRoleBinding in ClusterScopeAllowed mode")
+	}
+	if !strings.Contains(manifests, "kind: RoleBinding\n") {
+		t.Error("expected RoleBinding for the namespaced access")
+	}
+	for _, m := range policy.Spec.Manifests {
+		clusterRole := strings.Contains(m, "\nkind: ClusterRole\n")
+		if clusterRole && strings.Contains(m, "pods") {
+			t.Errorf("namespaced access widened to the cluster:\n%s", m)
+		}
+		if !clusterRole && strings.Contains(m, "nodes") {
+			t.Errorf("cluster-scoped access outside the ClusterRole:\n%s", m)
+		}
 	}
 
-	t.Logf("ScopeMode/ClusterScopeAllowed passed: manifests contain ClusterRole")
+	t.Logf("ScopeMode/ClusterScopeAllowed passed: ClusterRole for nodes, Role for pods")
 }
 
 func testScopeModeNamespaceStrict(t *testing.T) {
@@ -115,11 +128,19 @@ func testScopeModeNamespaceStrict(t *testing.T) {
 		{resource: "pods", verb: "get"},
 		{resource: "configmaps", verb: "list"},
 	})
+	events.Items = append(events.Items, buildAuditEvents(userName, "", []auditAction{
+		{resource: "nodes", verb: "list"},
+	}).Items...)
 	postAuditEvents(t, httpClient, webhookURL, events)
 
-	// Wait for the report to be created.
+	// The report lists the cluster-scoped request the policy cannot grant.
 	reportName := expectedReportName(userName)
-	waitForPolicyReport(ctx, t, reportName, ns, defaultTimeout)
+	report := waitForPolicyReportCondition(ctx, t, reportName, ns, func(r *audiciav1alpha1.AudiciaReport) bool {
+		return len(r.Status.NotExpressible) > 0
+	}, defaultTimeout)
+	if got := report.Status.NotExpressible; len(got) != 1 || got[0].Resources[0] != "nodes" {
+		t.Errorf("notExpressible = %+v, want only the nodes rule", got)
+	}
 
 	// Wait for the corresponding AudiciaPolicy with manifests.
 	policyName := expectedPolicyName(userName)
@@ -129,19 +150,21 @@ func testScopeModeNamespaceStrict(t *testing.T) {
 
 	manifests := strings.Join(policy.Spec.Manifests, "\n---\n")
 
-	// NamespaceStrict + User with namespaced resources: should produce Role + RoleBinding.
+	// NamespaceStrict: Role + RoleBinding for the namespaced access only.
 	if !strings.Contains(manifests, "kind: Role\n") {
 		t.Error("expected Role in NamespaceStrict mode for user")
 	}
 	if !strings.Contains(manifests, "kind: RoleBinding\n") {
 		t.Error("expected RoleBinding in NamespaceStrict mode for user")
 	}
-	// Should NOT contain ClusterRole (all rules are namespaced).
 	if strings.Contains(manifests, "kind: ClusterRole\n") {
-		t.Error("unexpected ClusterRole in NamespaceStrict mode with namespaced rules")
+		t.Error("unexpected ClusterRole in NamespaceStrict mode")
+	}
+	if strings.Contains(manifests, "nodes") {
+		t.Error("cluster-scoped access written into a Role")
 	}
 
-	t.Logf("ScopeMode/NamespaceStrict passed: manifests contain Role (no ClusterRole)")
+	t.Logf("ScopeMode/NamespaceStrict passed: Role only, nodes listed as not expressible")
 }
 
 // setupScopeWebhookClient creates a TLS-configured HTTP client with port-forward.

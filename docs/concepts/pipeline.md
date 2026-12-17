@@ -105,11 +105,11 @@ Deduplicates and merges observed rules per subject:
 
 Applies user-configured knobs to shape the final RBAC output:
 
-| Knob        | Options                              | Default         | Effect                                  |
-| ----------- | ------------------------------------ | --------------- | --------------------------------------- |
-| `scopeMode` | NamespaceStrict, ClusterScopeAllowed | NamespaceStrict | Controls Role vs ClusterRole generation |
-| `verbMerge` | Smart, Exact                         | Smart           | Merges same-resource rules by verb      |
-| `wildcards` | Forbidden, Safe                      | Forbidden       | Controls wildcard verb generation       |
+| Knob        | Options                              | Default         | Effect                                                |
+| ----------- | ------------------------------------ | --------------- | ----------------------------------------------------- |
+| `scopeMode` | NamespaceStrict, ClusterScopeAllowed | NamespaceStrict | Whether access without a namespace gets a ClusterRole |
+| `verbMerge` | Smart, Exact                         | Smart           | Merges same-resource rules by verb                    |
+| `wildcards` | Forbidden, Safe                      | Forbidden       | Controls wildcard verb generation                     |
 
 Safety guardrails: never generates `cluster-admin`, only emits standard K8s
 verbs, `Safe` wildcards require all 8 verbs observed.

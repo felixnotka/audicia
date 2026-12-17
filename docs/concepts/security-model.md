@@ -66,7 +66,7 @@ policies that grant more access than intended.
 - **No `cluster-admin` generation.** Hardcoded safety rail.
 - **Standard verb allowlist only.** Custom or unexpected verbs are dropped.
 - **`scopeMode: NamespaceStrict` by default.** ClusterRoles are not generated
-  unless enabled.
+  unless enabled; access that would need one is listed in the report instead.
 - **No auto-apply.** A human or reviewed GitOps pipeline must act on
   suggestions.
 

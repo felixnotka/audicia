@@ -38,8 +38,8 @@ deep-dive documentation.
 
 ## Policy Generation
 
-- **Scope modes** – `NamespaceStrict` (per-namespace Roles) or
-  `ClusterScopeAllowed` (single ClusterRole).
+- **Scope modes** – `NamespaceStrict` (per-namespace Roles only) or
+  `ClusterScopeAllowed` (adds a ClusterRole for access without a namespace).
   [Strategy Engine](../components/strategy-engine.md)
 - **Verb merging** – `Smart` collapses same-resource rules into merged verb
   lists; `Exact` keeps one rule per verb.
