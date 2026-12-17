@@ -606,6 +606,16 @@ func (r *Reconciler) flushReports(
 			r.Recorder.Eventf(&source, nil, corev1.EventTypeWarning, "FlushFailed", "Flush",
 				"Failed to flush policy for %s: %v", subject.Name, err)
 		}
+
+		if len(rules) == 0 {
+			// Every rule is past retention: the report now says so, and there
+			// is nothing left to keep. Forget the subject, so a report deleted
+			// from here on stays deleted; should the subject act again, the
+			// next event adds it anew.
+			logger.Info("dropping subject, no rule within retention", "subject", subject.Name)
+			delete(aggregators, subjectKey)
+			delete(subjects, subjectKey)
+		}
 	}
 }
 

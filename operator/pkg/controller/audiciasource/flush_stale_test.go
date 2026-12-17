@@ -108,3 +108,54 @@ func TestFlushPolicy_NoManifestsWritesNoPolicy(t *testing.T) {
 		t.Errorf("policy without manifests was written (get error: %v)", err)
 	}
 }
+
+// A subject whose rules have all passed retention keeps nothing worth
+// reporting. Before, it stayed tracked for as long as the operator ran and,
+// since reports are restored at start, across restarts too: its empty report
+// was written again on every flush, so deleting it never stuck.
+func TestFlushReports_DropsSubjectWithoutRulesInRetention(t *testing.T) {
+	source := audiciav1alpha1.AudiciaSource{ObjectMeta: metav1.ObjectMeta{Name: "src", Namespace: "default", UID: "src-uid"}}
+	r := newTestReconciler(&source)
+	engine := strategy.NewEngine(audiciav1alpha1.PolicyStrategy{})
+	key := types.NamespacedName{Name: "src", Namespace: "default"}
+
+	stale := audiciav1alpha1.Subject{Kind: audiciav1alpha1.SubjectKindUser, Name: "stale"}
+	active := audiciav1alpha1.Subject{Kind: audiciav1alpha1.SubjectKindUser, Name: "active"}
+	aggregators := map[string]*aggregator.Aggregator{}
+	subjects := map[string]audiciav1alpha1.Subject{}
+	for subject, lastSeen := range map[audiciav1alpha1.Subject]time.Time{
+		stale:  time.Now().Add(-60 * 24 * time.Hour),
+		active: time.Now().Add(-time.Hour),
+	} {
+		k := subjectKeyString(subject)
+		subjects[k] = subject
+		aggregators[k] = aggregator.New()
+		aggregators[k].Restore([]audiciav1alpha1.ObservedRule{makeObservedRule("pods", "get", "default", lastSeen)}, 1)
+	}
+
+	r.flushReports(context.Background(), key, source, engine, aggregators, subjects)
+
+	staleKey := types.NamespacedName{Name: reportNameFor(stale), Namespace: "default"}
+	var report audiciav1alpha1.AudiciaReport
+	if err := r.Get(context.Background(), staleKey, &report); err != nil {
+		t.Fatalf("the last flush of the stale subject wrote no report: %v", err)
+	}
+	if len(report.Status.ObservedRules) != 0 {
+		t.Errorf("stale report keeps %d rules past retention, want 0", len(report.Status.ObservedRules))
+	}
+	if _, ok := subjects[subjectKeyString(stale)]; ok {
+		t.Error("subject without rules in retention is still tracked")
+	}
+	if _, ok := subjects[subjectKeyString(active)]; !ok {
+		t.Error("subject with a rule in retention was dropped")
+	}
+
+	if err := r.Delete(context.Background(), &report); err != nil {
+		t.Fatalf("delete report: %v", err)
+	}
+	r.flushReports(context.Background(), key, source, engine, aggregators, subjects)
+	err := r.Get(context.Background(), staleKey, &report)
+	if !errors.IsNotFound(err) {
+		t.Errorf("deleted report of the stale subject came back (get error: %v)", err)
+	}
+}
