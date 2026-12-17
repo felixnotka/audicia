@@ -30,6 +30,12 @@ type AudiciaReportStatus struct {
 	// +optional
 	Compliance *ComplianceReport `json:"compliance,omitempty"`
 
+	// Groups are the groups the subject's requests carried, as recorded in the
+	// audit events. Grants to these groups count toward the subject's
+	// effective permissions.
+	// +optional
+	Groups []string `json:"groups,omitempty"`
+
 	// EventsProcessed is the total number of audit events that contributed to this report.
 	// +optional
 	EventsProcessed int64 `json:"eventsProcessed,omitempty"`

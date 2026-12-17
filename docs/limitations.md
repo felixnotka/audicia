@@ -6,9 +6,9 @@ Current limitations of Audicia, organized by area.
 
 ## RBAC Resolution
 
-| Limitation         | Impact                                                                                                                                                                                                                                                                                                                                                         |
-| ------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **Group bindings** | Bindings to a Group are not resolved for a user or ServiceAccount, although audit events carry the groups (`user.groups`). Access that comes through a group – `system:authenticated`, `system:serviceaccounts` or an identity provider group – shows neither as used nor as excess, and a user whose grants all come through groups gets no compliance block. |
+| Limitation                 | Impact                                                                                                                                                                                                                                                                                                                                                                                                                                     |
+| -------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| **Default group bindings** | Grants through the groups a subject's requests carry (`user.groups`) count toward its effective permissions, except the API server's own default bindings (annotated `rbac.authorization.kubernetes.io/autoupdate: "true"`), such as discovery and self-review for `system:authenticated`: every subject has them. A default binding that names the subject itself counts, and so does any binding an administrator makes to such a group. |
 
 ---
 
@@ -23,10 +23,10 @@ Current limitations of Audicia, organized by area.
 
 ## Compliance Scoring
 
-| Limitation                    | Impact                                                                                                                                                       |
-| ----------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| **Wildcard counting**         | `resources: ["*"]` counts as 1 excess rule, not N individual resources. A single broad grant shows as 1 unused rule even if it covers hundreds of resources. |
-| **Non-resource URL matching** | Exact match only (no glob or prefix patterns). `/metrics` and `/metrics/cadvisor` are treated as distinct URLs.                                              |
+| Limitation                    | Impact                                                                                                                                                           |
+| ----------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Wildcard counting**         | A wildcard counts as the resources and verbs the API server's discovery lists. When discovery cannot be read at all, a wildcard group or resource counts as one. |
+| **Non-resource URL matching** | Exact match only (no glob or prefix patterns). `/metrics` and `/metrics/cadvisor` are treated as distinct URLs.                                                  |
 
 ---
 

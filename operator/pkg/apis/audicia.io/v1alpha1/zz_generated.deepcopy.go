@@ -243,6 +243,11 @@ func (in *AudiciaReportStatus) DeepCopyInto(out *AudiciaReportStatus) {
 		*out = new(ComplianceReport)
 		(*in).DeepCopyInto(*out)
 	}
+	if in.Groups != nil {
+		in, out := &in.Groups, &out.Groups
+		*out = make([]string, len(*in))
+		copy(*out, *in)
+	}
 	if in.LastProcessedTime != nil {
 		in, out := &in.LastProcessedTime, &out.LastProcessedTime
 		*out = (*in).DeepCopy()

@@ -21,15 +21,17 @@ type ruleKey struct {
 
 // Aggregator deduplicates and merges observed rules per subject.
 type Aggregator struct {
-	mu    sync.RWMutex
-	rules map[ruleKey]*audiciav1alpha1.ObservedRule
-	count int64
+	mu     sync.RWMutex
+	rules  map[ruleKey]*audiciav1alpha1.ObservedRule
+	count  int64
+	groups map[string]bool
 }
 
 // New creates a new Aggregator.
 func New() *Aggregator {
 	return &Aggregator{
-		rules: make(map[ruleKey]*audiciav1alpha1.ObservedRule),
+		rules:  make(map[ruleKey]*audiciav1alpha1.ObservedRule),
+		groups: make(map[string]bool),
 	}
 }
 
@@ -176,6 +178,28 @@ func firstElem(s []string) string {
 		return s[0]
 	}
 	return ""
+}
+
+// AddGroups records the groups a subject's request carried. Grants to these
+// groups are part of what the subject may do.
+func (a *Aggregator) AddGroups(groups []string) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	for _, g := range groups {
+		a.groups[g] = true
+	}
+}
+
+// Groups returns the recorded groups in sorted order.
+func (a *Aggregator) Groups() []string {
+	a.mu.RLock()
+	defer a.mu.RUnlock()
+	groups := make([]string, 0, len(a.groups))
+	for g := range a.groups {
+		groups = append(groups, g)
+	}
+	sort.Strings(groups)
+	return groups
 }
 
 // EventsProcessed returns the total number of events aggregated.

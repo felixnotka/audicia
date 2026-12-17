@@ -426,3 +426,13 @@ func TestRestore_SplitsRulesWithSeveralEntries(t *testing.T) {
 		}
 	}
 }
+
+func TestGroups_DeduplicatedAndSorted(t *testing.T) {
+	agg := New()
+	agg.AddGroups([]string{"system:authenticated", "devs"})
+	agg.AddGroups([]string{"devs", "ops"})
+	agg.AddGroups(nil)
+	if got, want := agg.Groups(), []string{"devs", "ops", "system:authenticated"}; !reflect.DeepEqual(got, want) {
+		t.Errorf("Groups = %v, want %v", got, want)
+	}
+}

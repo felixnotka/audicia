@@ -98,7 +98,7 @@ func TestFlush_UnchangedRulesWriteNothing(t *testing.T) {
 
 	flush := func() {
 		t.Helper()
-		if err := r.flushReport(context.Background(), source, subject, rules, 7, logr.Discard()); err != nil {
+		if err := r.flushReport(context.Background(), source, subject, rules, 7, nil, logr.Discard()); err != nil {
 			t.Fatalf("flushReport: %v", err)
 		}
 		if err := r.flushPolicy(context.Background(), source, engine, subject, rules, logr.Discard()); err != nil {
