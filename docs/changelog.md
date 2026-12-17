@@ -60,6 +60,12 @@ operator.
   minor, patch and digest updates into a single pull request on Monday
   mornings instead of one per group whenever an update appears. Major updates
   still come one by one.
+- **Kubernetes client libraries to 0.37.4** – `k8s.io/api`, `apimachinery`,
+  `apiserver` and `client-go` move from 0.37.1, `controller-runtime` to 0.25.3.
+  `kubeVersion` is unchanged at `>=1.32.0-0`.
+- **Cloud SDKs and runtime images** – AWS, Azure and GCP ingestor SDKs updated;
+  the operator image runs on `alpine:3.25` and the site image builds on
+  `denoland/deno:2.9.9`.
 
 ### Fixed
 
