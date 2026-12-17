@@ -30,7 +30,7 @@ them.
 
 ## Non-Goals
 
-- **Audicia does not apply policies.** It generates `AudiciaPolicyReport` CRDs. A human or reviewed GitOps pipeline
+- **Audicia does not apply policies.** It generates `AudiciaReport` and `AudiciaPolicy` CRDs. A human or reviewed GitOps pipeline
   applies them. Automated privilege escalation is a security anti-pattern.
 - **Audicia does not enforce policies.** That is the domain of OPA/Gatekeeper. Audicia generates policy; enforcers
   enforce it.
@@ -49,17 +49,19 @@ graph LR
     D --> E[Aggregate Rules]
     E --> F[Apply Policy Strategy]
     F --> G[RBAC Compliance Check]
-    G --> H[AudiciaPolicyReport CRD]
+    G --> H[AudiciaReport + AudiciaPolicy CRDs]
     H -->|kubectl apply / GitOps| I[Role + RoleBinding]
 ```
 
 1. **Point Audicia at your audit log** — Create an `AudiciaSource` CR.
-2. **Audicia observes access patterns** — It processes both allowed and denied requests, normalizes subjects, handles
-   subresources, and migrates deprecated API groups.
-3. **Audicia generates a policy report** — An `AudiciaPolicyReport` CR with structured observations in `.status` and
-   ready-to-apply YAML manifests.
-4. **Audicia evaluates compliance** — It resolves the subject's current RBAC bindings and compares them against observed
-   usage, producing a compliance score (Green/Yellow/Red) that shows how overprivileged the subject is.
+2. **Audicia observes access patterns** — It processes both allowed and denied requests, marks how often each rule was
+   denied, normalizes subjects, handles subresources, and migrates deprecated API groups. Reports keep their history
+   across operator restarts.
+3. **Audicia generates a report and a policy** — An `AudiciaReport` CR with structured observations in `.status`, and an
+   `AudiciaPolicy` CR with ready-to-apply YAML manifests and an approval workflow.
+4. **Audicia evaluates compliance** — It resolves the subject's current RBAC bindings, including those to its groups, and
+   compares them against observed usage, producing a compliance score (Green/Yellow/Red): the share of granted actions
+   the subject actually used, a wildcard counting as every action it opens.
 5. **Review and apply** — Use `kubectl apply`, GitOps (ArgoCD/Flux), or the upcoming dashboard.
 
 ## Quick Start
@@ -72,7 +74,7 @@ helm install audicia ./deploy/helm -n audicia-system --create-namespace
 kubectl apply -f audicia-source.yaml
 
 # Check generated reports
-kubectl get audiciapolicyreports --all-namespaces
+kubectl get audiciareports,audiciapolicies --all-namespaces
 ```
 
 > **Local development:** Use `make kind-cluster` to create a cluster with audit logging, then `make helm-install` to
@@ -107,7 +109,7 @@ If the `backend` SA currently has a broad Role granting access to secrets, confi
 drift:
 
 ```
-$ kubectl get apreport -n my-team
+$ kubectl get areport -n my-team
 NAME              SUBJECT   KIND             COMPLIANCE   AGE
 report-backend    backend   ServiceAccount   Red          5m
 ```
@@ -117,13 +119,13 @@ status:
   compliance:
     score: 25
     severity: Red
-    usedCount: 2
-    excessCount: 6
+    grantedActions: 8
+    usedActions: 2
     sensitiveExcess:
       - secrets
 ```
 
-This tells you: the SA only uses 2 of its 8 granted permissions, and has unused access to secrets.
+This tells you: the SA uses 2 of the 8 actions its Role grants, and has unused access to secrets.
 
 ## Configuration
 
@@ -131,7 +133,7 @@ Audicia gives you control over policy generation with strategy knobs:
 
 | Knob        | Options                                  | Default           | Description                                         |
 |-------------|------------------------------------------|-------------------|-----------------------------------------------------|
-| `scopeMode` | `NamespaceStrict`, `ClusterScopeAllowed` | `NamespaceStrict` | Generate Roles or also allow ClusterRoles           |
+| `scopeMode` | `NamespaceStrict`, `ClusterScopeAllowed` | `NamespaceStrict` | Roles only, or ClusterRoles for cluster-wide access |
 | `verbMerge` | `Smart`, `Exact`                         | `Smart`           | Merge read-like verbs or keep exact                 |
 | `wildcards` | `Forbidden`, `Safe`                      | `Forbidden`       | Never generate `*` or allow when all verbs observed |
 
