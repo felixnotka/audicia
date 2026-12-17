@@ -9,6 +9,16 @@ Major.Minor, and CI auto-increments the patch on each release to `main`.
 
 ## 0.6.0
 
+This release changes what Audicia suggests and how it scores. Access without a
+namespace follows `scopeMode` for every subject, and the compliance score
+counts granted actions, a wildcard weighing as much as it opens – policies and
+scores change on upgrade. Reports keep their history across restarts, count
+grants through the subject's groups and mark denied requests.
+
+**Upgrade:** Helm does not upgrade CRDs. Apply
+`crds/audicia.io_audiciareports.yaml` from the 0.6 chart before upgrading the
+operator.
+
 ### Breaking
 
 - **Access without a namespace follows `scopeMode` for every subject** –
@@ -25,9 +35,6 @@ Major.Minor, and CI auto-increments the patch on each release to `main`.
   Policies change accordingly, and names follow one rule for all subjects (see
   [Strategy Engine](components/strategy-engine.md#names-and-order)). Roles are
   written in namespace order, so the same rules always give the same manifests.
-  **Upgrade:** Helm does not upgrade CRDs; apply
-  `crds/audicia.io_audiciareports.yaml` from the 0.6 chart before upgrading the
-  operator.
 - **The score counts actions, not rules** – it was the share of effective rules
   used, one rule counting as one whatever it covered: `*` on everything with
   one action used scored 100 Green, five single-resource rules with one used 20
