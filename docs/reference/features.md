@@ -33,7 +33,8 @@ deep-dive documentation.
   migration (`extensions` → `apps`), non-resource URL handling.
   [Normalizer](../components/normalizer.md)
 - **Rule aggregation** – Deduplication per subject with
-  `firstSeen`/`lastSeen`/`count` tracking.
+  `firstSeen`/`lastSeen`/`count` tracking and a `deniedCount` of requests
+  refused with 403. Reports keep their history across restarts.
   [Aggregator](../components/aggregator.md)
 
 ## Policy Generation
@@ -54,8 +55,9 @@ deep-dive documentation.
 
 - **RBAC drift detection** – Resolves effective permissions and diffs against
   observed usage. [Compliance Scoring](../concepts/compliance-scoring.md)
-- **Compliance scoring** – `usedEffective / totalEffective × 100` with
-  Green/Yellow/Red severity.
+- **Compliance scoring** – `usedActions / grantedActions × 100` with
+  Green/Yellow/Red severity; a wildcard counts as every action it opens, and
+  bindings to the subject's groups count.
   [Compliance Scoring](../concepts/compliance-scoring.md)
 - **Sensitive excess detection** – Flags unused grants on secrets, nodes,
   webhooks, CRDs, and other high-risk resources.
@@ -88,11 +90,11 @@ deep-dive documentation.
 
 ## Subject Types
 
-| Kind             | Source                                                 |
-| ---------------- | ------------------------------------------------------ |
-| `ServiceAccount` | Parsed from `system:serviceaccount:<ns>:<name>`        |
-| `User`           | Any non-system username (e.g., `admin@example.com`)    |
-| `Group`          | Defined in CRD but not yet extracted from audit events |
+| Kind             | Source                                                          |
+| ---------------- | --------------------------------------------------------------- |
+| `ServiceAccount` | Parsed from `system:serviceaccount:<ns>:<name>`                 |
+| `User`           | Any non-system username (e.g., `admin@example.com`)             |
+| `Group`          | Never a subject; a subject's groups are kept in `status.groups` |
 
 ## Platform Compatibility
 

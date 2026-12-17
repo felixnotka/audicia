@@ -21,10 +21,10 @@ Everything below is implemented, tested, and running in production.
 | **Subject Normalizer**         | Parse ServiceAccount and User identities from audit events                                                                          |
 | **Event Normalizer**           | Subresource concatenation, API group migration, non-resource URL handling                                                           |
 | **Noise Filtering**            | Configurable allow/deny chains for users and namespaces (first-match-wins)                                                          |
-| **Rule Aggregation**           | Deduplication with firstSeen/lastSeen/count tracking, deterministic output                                                          |
-| **Policy Strategy Engine**     | scopeMode, verbMerge and wildcards knobs; resourceNames supports `Omit` only                                                        |
+| **Rule Aggregation**           | Deduplication with firstSeen/lastSeen/count and denied-request tracking, history kept across restarts, deterministic output         |
+| **Policy Strategy Engine**     | scopeMode, verbMerge and wildcards knobs; access without a namespace follows scopeMode; resourceNames supports `Omit` only          |
 | **Rendered Output**            | Generate Role/ClusterRole/RoleBinding/ClusterRoleBinding YAML in AudiciaPolicy                                                      |
-| **RBAC Compliance Scoring**    | Resolve effective permissions, diff against observed usage, Green/Yellow/Red scoring                                                |
+| **RBAC Compliance Scoring**    | Resolve effective permissions including group bindings; score the share of granted actions used, wildcards expanded                 |
 | **Sensitive Excess Detection** | Flag unused grants on secrets, nodes, webhooks, CRDs, tokenreviews                                                                  |
 | **Helm Chart**                 | Single-command install with file/webhook modes, ServiceMonitor, full RBAC                                                           |
 | **Prometheus Metrics**         | 9 operator metrics (events processed and filtered, rules generated, reports and policies updated, pipeline latency, checkpoint lag) |
@@ -53,6 +53,7 @@ Everything below is implemented, tested, and running in production.
 
 | Feature                 | Description                                                                                                   |
 | ----------------------- | ------------------------------------------------------------------------------------------------------------- |
+| **Secure Defaults**     | Client certificates required and the webhook NetworkPolicy on by default; AudiciaSource endpoints restricted  |
 | **Dashboard UI**        | Web interface for browsing reports, compliance posture, and policy suggestions                                |
 | **GitOps Integration**  | AudiciaPolicy triggers a PR to your policy repo with suggested changes                                        |
 | **Historical Diffing**  | Structured diffs on observedRules between report versions                                                     |
