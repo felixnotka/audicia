@@ -23,6 +23,18 @@ func obs(apiGroup, resource, verb, ns string) audiciav1alpha1.ObservedRule {
 	}
 }
 
+// usedSet builds the per-rule used actions for classifyEffective: one action
+// for each rule marked true.
+func usedSet(marks ...bool) []map[string]bool {
+	used := make([]map[string]bool, len(marks))
+	for i, m := range marks {
+		if m {
+			used[i] = map[string]bool{"action": true}
+		}
+	}
+	return used
+}
+
 func obsNonResource(url, verb string) audiciav1alpha1.ObservedRule {
 	return audiciav1alpha1.ObservedRule{
 		NonResourceURLs: []string{url},
@@ -66,7 +78,7 @@ func effWithResourceNames(apiGroup, resource string, verbs, resourceNames []stri
 }
 
 func TestEvaluate_BothEmpty(t *testing.T) {
-	report := Evaluate(nil, nil)
+	report := Evaluate(nil, nil, nil)
 	if report == nil {
 		t.Fatal("expected non-nil report for empty inputs")
 	}
@@ -80,7 +92,7 @@ func TestEvaluate_BothEmpty(t *testing.T) {
 
 func TestEvaluate_NoEffective_WithObserved(t *testing.T) {
 	observed := []audiciav1alpha1.ObservedRule{obs("", "pods", "get", "default")}
-	report := Evaluate(observed, nil)
+	report := Evaluate(observed, nil, nil)
 	if report != nil {
 		t.Error("expected nil report when no effective rules and observed rules exist")
 	}
@@ -95,7 +107,7 @@ func TestEvaluate_PerfectMatch(t *testing.T) {
 		eff("", "pods", []string{"get", "list"}, "default"),
 	}
 
-	report := Evaluate(observed, effective)
+	report := Evaluate(observed, effective, nil)
 	if report == nil {
 		t.Fatal("expected non-nil report")
 	}
@@ -137,7 +149,7 @@ func TestEvaluate_SignificantExcess_Red(t *testing.T) {
 		eff("apps", "deployments", []string{"get"}, "default"), // excess
 	}
 
-	report := Evaluate(observed, effective)
+	report := Evaluate(observed, effective, nil)
 	if report == nil {
 		t.Fatal("expected non-nil report")
 	}
@@ -160,8 +172,7 @@ func TestEvaluate_SignificantExcess_Red(t *testing.T) {
 }
 
 func TestEvaluate_ModerateExcess_Red(t *testing.T) {
-	// 4 effective rules, only 1 used → 1/4*100 = 25 → Red.
-	// The 3 observed actions all hit the same effective rule (pods get/list/watch).
+	// 8 granted actions (3 + 1 + 1 + 3), 3 of them used → 37 → Red.
 	observed := []audiciav1alpha1.ObservedRule{
 		obs("", "pods", "get", "default"),
 		obs("", "pods", "list", "default"),
@@ -174,13 +185,12 @@ func TestEvaluate_ModerateExcess_Red(t *testing.T) {
 		eff("", "configmaps", []string{"get", "list", "watch"}, "default"), // excess
 	}
 
-	report := Evaluate(observed, effective)
+	report := Evaluate(observed, effective, nil)
 	if report == nil {
 		t.Fatal("expected non-nil report")
 	}
-	// 1 used effective / 4 total effective → 25 → Red
-	if report.Score != 25 {
-		t.Errorf("expected score 25, got %d", report.Score)
+	if report.Score != 37 {
+		t.Errorf("expected score 37, got %d", report.Score)
 	}
 	if report.Severity != audiciav1alpha1.ComplianceSeverityRed {
 		t.Errorf("expected Red, got %s", report.Severity)
@@ -197,7 +207,7 @@ func TestEvaluate_ClusterWideCoversAllNamespaces(t *testing.T) {
 		eff("", "pods", []string{"get"}, ""), // cluster-wide
 	}
 
-	report := Evaluate(observed, effective)
+	report := Evaluate(observed, effective, nil)
 	if report == nil {
 		t.Fatal("expected non-nil report")
 	}
@@ -218,7 +228,7 @@ func TestEvaluate_NamespaceScopedDoesNotCrossNamespace(t *testing.T) {
 		eff("", "pods", []string{"get"}, "default"),
 	}
 
-	report := Evaluate(observed, effective)
+	report := Evaluate(observed, effective, nil)
 	if report == nil {
 		t.Fatal("expected non-nil report")
 	}
@@ -237,7 +247,8 @@ func TestEvaluate_NamespaceScopedDoesNotCrossNamespace(t *testing.T) {
 }
 
 func TestEvaluate_WildcardVerb(t *testing.T) {
-	// Effective rule with verb "*" should cover any observed verb.
+	// Effective rule with verb "*" should cover any observed verb. It grants
+	// the 8 standard verbs, of which 2 were used → 25.
 	observed := []audiciav1alpha1.ObservedRule{
 		obs("", "pods", "get", "default"),
 		obs("", "pods", "delete", "default"),
@@ -246,15 +257,15 @@ func TestEvaluate_WildcardVerb(t *testing.T) {
 		eff("", "pods", []string{"*"}, "default"),
 	}
 
-	report := Evaluate(observed, effective)
+	report := Evaluate(observed, effective, nil)
 	if report == nil {
 		t.Fatal("expected non-nil report")
 	}
 	if report.UncoveredCount != 0 {
 		t.Errorf("expected 0 uncovered, got %d", report.UncoveredCount)
 	}
-	if report.Score != 100 {
-		t.Errorf("expected score 100, got %d", report.Score)
+	if report.Score != 25 || report.GrantedActions != 8 || report.UsedActions != 2 {
+		t.Errorf("score %d (%d of %d actions), want 25 (2 of 8)", report.Score, report.UsedActions, report.GrantedActions)
 	}
 }
 
@@ -267,7 +278,7 @@ func TestEvaluate_WildcardResource(t *testing.T) {
 		eff("", "*", []string{"get"}, "default"),
 	}
 
-	report := Evaluate(observed, effective)
+	report := Evaluate(observed, effective, nil)
 	if report == nil {
 		t.Fatal("expected non-nil report")
 	}
@@ -286,7 +297,7 @@ func TestEvaluate_WildcardAPIGroup(t *testing.T) {
 		eff("*", "jobs", []string{"get"}, "default"),
 	}
 
-	report := Evaluate(observed, effective)
+	report := Evaluate(observed, effective, nil)
 	if report == nil {
 		t.Fatal("expected non-nil report")
 	}
@@ -295,8 +306,9 @@ func TestEvaluate_WildcardAPIGroup(t *testing.T) {
 	}
 }
 
-func TestEvaluate_ResourceNamesNotCovering(t *testing.T) {
-	// Effective rules with ResourceNames should NOT cover general observed rules.
+func TestEvaluate_ResourceNamesCover(t *testing.T) {
+	// A request the API server allowed only through a resourceNames rule was
+	// made on one of those names: the rule covers it and counts as used.
 	observed := []audiciav1alpha1.ObservedRule{
 		obs("", "configmaps", "get", "default"),
 	}
@@ -304,18 +316,15 @@ func TestEvaluate_ResourceNamesNotCovering(t *testing.T) {
 		effWithResourceNames("", "configmaps", []string{"get"}, []string{"my-config"}, "default"),
 	}
 
-	report := Evaluate(observed, effective)
+	report := Evaluate(observed, effective, nil)
 	if report == nil {
 		t.Fatal("expected non-nil report")
 	}
-	if report.UncoveredCount != 1 {
-		t.Errorf("expected 1 uncovered, got %d", report.UncoveredCount)
+	if report.UncoveredCount != 0 || len(report.UncoveredRules) != 0 {
+		t.Errorf("expected nothing uncovered, got %d: %+v", report.UncoveredCount, report.UncoveredRules)
 	}
-	if len(report.UncoveredRules) != 1 {
-		t.Fatalf("expected 1 UncoveredRule, got %d", len(report.UncoveredRules))
-	}
-	if report.UncoveredRules[0].Resources[0] != "configmaps" {
-		t.Errorf("expected uncovered resource configmaps, got %s", report.UncoveredRules[0].Resources[0])
+	if report.UsedCount != 1 || report.ExcessCount != 0 || report.Score != 100 {
+		t.Errorf("used=%d excess=%d score=%d, want the rule used and score 100", report.UsedCount, report.ExcessCount, report.Score)
 	}
 }
 
@@ -330,7 +339,7 @@ func TestEvaluate_NonResourceURLs(t *testing.T) {
 		effNonResource("/readyz", []string{"get"}), // excess
 	}
 
-	report := Evaluate(observed, effective)
+	report := Evaluate(observed, effective, nil)
 	if report == nil {
 		t.Fatal("expected non-nil report")
 	}
@@ -367,7 +376,7 @@ func TestEvaluate_SensitiveExcessDetection(t *testing.T) {
 		eff("", "customresourcedefinitions", []string{"get"}, ""),          // excess, sensitive
 	}
 
-	report := Evaluate(observed, effective)
+	report := Evaluate(observed, effective, nil)
 	if report == nil {
 		t.Fatal("expected non-nil report")
 	}
@@ -386,7 +395,7 @@ func TestEvaluate_WildcardResourceSensitive(t *testing.T) {
 		eff("", "*", []string{"get"}, "kube-system"), // excess, wildcard
 	}
 
-	report := Evaluate(observed, effective)
+	report := Evaluate(observed, effective, nil)
 	if report == nil {
 		t.Fatal("expected non-nil report")
 	}
@@ -408,7 +417,7 @@ func TestEvaluate_NoObserved_AllExcess(t *testing.T) {
 		eff("", "secrets", []string{"get"}, "default"),
 	}
 
-	report := Evaluate(nil, effective)
+	report := Evaluate(nil, effective, nil)
 	if report == nil {
 		t.Fatal("expected non-nil report")
 	}
@@ -489,7 +498,7 @@ func TestEvaluate_MixedResourceAndNonResource(t *testing.T) {
 		effNonResource("/healthz", []string{"get"}), // excess
 	}
 
-	report := Evaluate(observed, effective)
+	report := Evaluate(observed, effective, nil)
 	if report == nil {
 		t.Fatal("expected non-nil report")
 	}
@@ -521,7 +530,7 @@ func TestClassifyEffective_AllUsed(t *testing.T) {
 		eff("", "pods", []string{"get"}, "default"),
 		eff("", "services", []string{"list"}, "default"),
 	}
-	used := []bool{true, true}
+	used := usedSet(true, true)
 
 	usedCount, excessCount, sensitive, excessRules := classifyEffective(effective, used)
 	if usedCount != 2 {
@@ -543,7 +552,7 @@ func TestClassifyEffective_AllExcess(t *testing.T) {
 		eff("", "pods", []string{"get"}, "default"),
 		eff("", "secrets", []string{"get"}, "default"),
 	}
-	used := []bool{false, false}
+	used := usedSet(false, false)
 
 	usedCount, excessCount, sensitive, excessRules := classifyEffective(effective, used)
 	if usedCount != 0 {
@@ -566,7 +575,7 @@ func TestClassifyEffective_Mixed(t *testing.T) {
 		eff("", "secrets", []string{"get"}, "default"),
 		eff("", "nodes", []string{"list"}, ""),
 	}
-	used := []bool{true, false, false}
+	used := usedSet(true, false, false)
 
 	usedCount, excessCount, sensitive, excessRules := classifyEffective(effective, used)
 	if usedCount != 1 {
@@ -655,11 +664,11 @@ func TestMarkUsed_ResourceRules(t *testing.T) {
 		eff("", "services", []string{"get"}, "default"),
 		eff("", "secrets", []string{"get"}, "default"),
 	}
-	used := make([]bool, 3)
+	used := make([]map[string]bool, 3)
 
 	markUsed(obs("", "pods", "get", "default"), effective, used)
-	if !used[0] || used[1] || used[2] {
-		t.Errorf("used = %v, want [true, false, false]", used)
+	if len(used[0]) != 1 || len(used[1]) != 0 || len(used[2]) != 0 {
+		t.Errorf("used = %v, want only the first rule", used)
 	}
 }
 
@@ -668,11 +677,11 @@ func TestMarkUsed_NonResourceURLs(t *testing.T) {
 		effNonResource("/metrics", []string{"get"}),
 		effNonResource("/healthz", []string{"get"}),
 	}
-	used := make([]bool, 2)
+	used := make([]map[string]bool, 2)
 
 	markUsed(obsNonResource("/metrics", "get"), effective, used)
-	if !used[0] || used[1] {
-		t.Errorf("used = %v, want [true, false]", used)
+	if len(used[0]) != 1 || len(used[1]) != 0 {
+		t.Errorf("used = %v, want only the first rule", used)
 	}
 }
 
@@ -734,11 +743,11 @@ func TestMatchesResourceRule_NamespaceScopedDoesNotCross(t *testing.T) {
 	}
 }
 
-func TestMatchesResourceRule_ResourceNamesExcludes(t *testing.T) {
+func TestMatchesResourceRule_ResourceNamesCovers(t *testing.T) {
 	o := obs("", "configmaps", "get", "default")
 	e := effWithResourceNames("", "configmaps", []string{"get"}, []string{"my-config"}, "default")
-	if matchesResourceRule(o, e) {
-		t.Error("effective rule with ResourceNames should not cover general observed rule")
+	if !matchesResourceRule(o, e) {
+		t.Error("effective rule with ResourceNames should cover the observed rule of its resource and verb")
 	}
 }
 
@@ -834,19 +843,19 @@ func TestMarkUsed_OverlappingEffectiveRules(t *testing.T) {
 		eff("", "*", []string{"get"}, "default"),        // wildcard resource also covers pods
 		eff("", "services", []string{"get"}, "default"), // unrelated, should NOT be marked
 	}
-	used := make([]bool, 4)
+	used := make([]map[string]bool, 4)
 
 	markUsed(obs("", "pods", "get", "default"), effective, used)
-	if !used[0] {
+	if len(used[0]) == 0 {
 		t.Error("effective[0] should be marked (exact match)")
 	}
-	if !used[1] {
+	if len(used[1]) == 0 {
 		t.Error("effective[1] should be marked (cluster-wide covers default)")
 	}
-	if !used[2] {
+	if len(used[2]) == 0 {
 		t.Error("effective[2] should be marked (wildcard resource covers pods)")
 	}
-	if used[3] {
+	if len(used[3]) != 0 {
 		t.Error("effective[3] should NOT be marked (different resource)")
 	}
 }
@@ -883,7 +892,7 @@ func TestEvaluate_ScoreBoundary_80_Green(t *testing.T) {
 		eff("", "secrets", []string{"get"}, "default"), // excess
 	}
 
-	report := Evaluate(observed, effective)
+	report := Evaluate(observed, effective, nil)
 	if report == nil {
 		t.Fatal("expected non-nil report")
 	}
@@ -911,7 +920,7 @@ func TestEvaluate_ScoreBoundary_50_Yellow(t *testing.T) {
 		eff("", "secrets", []string{"get"}, "default"),
 	}
 
-	report := Evaluate(observed, effective)
+	report := Evaluate(observed, effective, nil)
 	if report == nil {
 		t.Fatal("expected non-nil report")
 	}
@@ -937,12 +946,13 @@ func TestEvaluate_OneEffectiveCoversMultipleObserved(t *testing.T) {
 		eff("", "pods", []string{"*"}, "default"),
 	}
 
-	report := Evaluate(observed, effective)
+	report := Evaluate(observed, effective, nil)
 	if report == nil {
 		t.Fatal("expected non-nil report")
 	}
-	if report.Score != 100 {
-		t.Errorf("expected score 100, got %d", report.Score)
+	// 5 of the 8 standard verbs → 62.
+	if report.Score != 62 {
+		t.Errorf("expected score 62, got %d", report.Score)
 	}
 	if report.UsedCount != 1 {
 		t.Errorf("expected 1 used effective rule, got %d", report.UsedCount)
@@ -971,14 +981,14 @@ func TestEvaluate_ExcessAndUncoveredRulesPopulated(t *testing.T) {
 		eff("", "events", []string{"create"}, "default"),       // excess
 	}
 
-	report := Evaluate(observed, effective)
+	report := Evaluate(observed, effective, nil)
 	if report == nil {
 		t.Fatal("expected non-nil report")
 	}
 
-	// Score: 1 used / 3 total = 33 → Red
-	if report.Score != 33 {
-		t.Errorf("expected score 33, got %d", report.Score)
+	// Score: 1 of 4 granted actions (1 + 2 + 1) → 25 → Red
+	if report.Score != 25 {
+		t.Errorf("expected score 25, got %d", report.Score)
 	}
 	if report.Severity != audiciav1alpha1.ComplianceSeverityRed {
 		t.Errorf("expected Red, got %s", report.Severity)
@@ -1035,8 +1045,113 @@ func TestEvaluate_RuleListsIndependentOfEffectiveOrder(t *testing.T) {
 	}
 	b := []rbac.ScopedRule{a[3], a[2], a[1], a[0]}
 
-	ra, rb := Evaluate(observed, a), Evaluate(observed, b)
+	ra, rb := Evaluate(observed, a, nil), Evaluate(observed, b, nil)
 	if fmt.Sprint(ra.ExcessRules) != fmt.Sprint(rb.ExcessRules) {
 		t.Errorf("excess rules depend on input order:\n%v\n%v", ra.ExcessRules, rb.ExcessRules)
+	}
+}
+
+// fakeCatalog serves a fixed set of groups and resources.
+type fakeCatalog map[string][]rbac.Resource
+
+func (c fakeCatalog) Groups() []string {
+	groups := make([]string, 0, len(c))
+	for g := range c {
+		groups = append(groups, g)
+	}
+	sort.Strings(groups)
+	return groups
+}
+
+func (c fakeCatalog) Resources(group string) []rbac.Resource { return c[group] }
+
+var testCatalog = fakeCatalog{
+	"": {
+		{Name: "pods", Verbs: []string{"create", "delete", "get", "list", "watch"}},
+		{Name: "pods/log", Verbs: []string{"get"}},
+		{Name: "secrets", Verbs: []string{"get", "list"}},
+	},
+	"apps": {
+		{Name: "deployments", Verbs: []string{"get", "list"}},
+		{Name: "deployments/scale", Verbs: []string{"get", "update"}},
+	},
+}
+
+// A wildcard weighs as much as what it opens: */*/* with one action used
+// scores close to 0, not 100, and is listed as a wildcard grant.
+func TestEvaluate_WildcardWeighsWhatItOpens(t *testing.T) {
+	observed := []audiciav1alpha1.ObservedRule{obs("", "pods", "get", "default")}
+	effective := []rbac.ScopedRule{eff("*", "*", []string{"*"}, "")}
+
+	report := Evaluate(observed, effective, testCatalog)
+	// 5 + 1 + 2 + 2 + 2 = 12 actions granted, 1 used → 8.
+	if report.GrantedActions != 12 || report.UsedActions != 1 || report.Score != 8 {
+		t.Errorf("score %d (%d of %d actions), want 8 (1 of 12)", report.Score, report.UsedActions, report.GrantedActions)
+	}
+	if report.Severity != audiciav1alpha1.ComplianceSeverityRed {
+		t.Errorf("severity %s, want Red", report.Severity)
+	}
+	if len(report.WildcardRules) != 1 {
+		t.Errorf("wildcardRules = %+v, want the */*/* rule", report.WildcardRules)
+	}
+}
+
+// Narrow rules are weighed by the same unit: five single-resource rules with
+// one used score 20, as before.
+func TestEvaluate_NarrowRulesSameUnit(t *testing.T) {
+	observed := []audiciav1alpha1.ObservedRule{obs("", "pods", "get", "default")}
+	effective := []rbac.ScopedRule{
+		eff("", "pods", []string{"get"}, "default"),
+		eff("", "services", []string{"get"}, "default"),
+		eff("", "configmaps", []string{"get"}, "default"),
+		eff("", "endpoints", []string{"get"}, "default"),
+		eff("", "events", []string{"get"}, "default"),
+	}
+	report := Evaluate(observed, effective, testCatalog)
+	if report.Score != 20 || len(report.WildcardRules) != 0 {
+		t.Errorf("score %d, wildcardRules %v; want 20 and none", report.Score, report.WildcardRules)
+	}
+}
+
+func TestEvaluate_WildcardGrantListedEvenWhenUsed(t *testing.T) {
+	observed := []audiciav1alpha1.ObservedRule{
+		obs("apps", "deployments", "get", "default"),
+		obs("apps", "deployments", "list", "default"),
+	}
+	effective := []rbac.ScopedRule{eff("apps", "deployments", []string{"*"}, "default")}
+
+	report := Evaluate(observed, effective, testCatalog)
+	if report.Score != 100 {
+		t.Errorf("score %d, want 100: the wildcard opens exactly the 2 verbs used", report.Score)
+	}
+	if len(report.WildcardRules) != 1 {
+		t.Errorf("wildcardRules = %+v, want the rule listed although fully used", report.WildcardRules)
+	}
+}
+
+func TestGrantedActions(t *testing.T) {
+	cases := []struct {
+		name string
+		rule rbac.ScopedRule
+		want int
+	}{
+		{"named resource and verbs", eff("", "pods", []string{"get", "list"}, ""), 2},
+		{"wildcard verbs on known resource", eff("", "pods", []string{"*"}, ""), 5},
+		{"wildcard verbs in a group the catalog does not know", eff("example.com", "widgets", []string{"*"}, ""), 8},
+		{"resource its known group does not serve", eff("", "widgets", []string{"get"}, ""), 1},
+		{"wildcard resources in a group", eff("apps", "*", []string{"get"}, ""), 2},
+		{"subresource wildcard", eff("apps", "*/scale", []string{"*"}, ""), 2},
+		{"wildcard group", eff("*", "pods", []string{"get"}, ""), 1},
+		{"non-resource URL", effNonResource("/healthz", []string{"get"}), 1},
+		{"non-resource wildcard verb", effNonResource("/metrics", []string{"*"}), 6},
+	}
+	for _, tc := range cases {
+		if got := grantedActions(tc.rule, testCatalog); got != tc.want {
+			t.Errorf("%s: grantedActions = %d, want %d", tc.name, got, tc.want)
+		}
+	}
+	// Without a catalog a wildcard group or resource counts once.
+	if got := grantedActions(eff("*", "*", []string{"get"}, ""), nil); got != 1 {
+		t.Errorf("no catalog: grantedActions = %d, want 1", got)
 	}
 }

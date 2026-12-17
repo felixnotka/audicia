@@ -100,18 +100,21 @@ fields as `observedRules[]`; empty with `ClusterScopeAllowed`.
 
 ## status.compliance
 
-| Field                           | Type             | Description                                         |
-| ------------------------------- | ---------------- | --------------------------------------------------- |
-| `compliance.score`              | int32            | Compliance score (0-100, higher is better)          |
-| `compliance.severity`           | string           | `Green` (>= 80), `Yellow` (>= 50), `Red` (< 50)     |
-| `compliance.usedCount`          | int32            | Effective rules that were observed in use           |
-| `compliance.excessCount`        | int32            | Effective rules never observed (overprivilege)      |
-| `compliance.uncoveredCount`     | int32            | Observed actions not covered by any effective rule  |
-| `compliance.excessRules[]`      | ComplianceRule[] | The specific excess RBAC rules (details below)      |
-| `compliance.uncoveredRules[]`   | ComplianceRule[] | The specific uncovered observed rules               |
-| `compliance.hasSensitiveExcess` | bool             | True when excess grants include sensitive resources |
-| `compliance.sensitiveExcess`    | string[]         | Sensitive resources with unused grants (detail)     |
-| `compliance.lastEvaluatedTime`  | date-time        | When compliance was last evaluated                  |
+| Field                           | Type             | Description                                              |
+| ------------------------------- | ---------------- | -------------------------------------------------------- |
+| `compliance.score`              | int32            | `usedActions` / `grantedActions` × 100                   |
+| `compliance.severity`           | string           | `Green` (>= 80), `Yellow` (>= 50), `Red` (< 50)          |
+| `compliance.usedCount`          | int32            | Effective rules that were observed in use                |
+| `compliance.excessCount`        | int32            | Effective rules never observed (overprivilege)           |
+| `compliance.uncoveredCount`     | int32            | Observed actions not covered by any effective rule       |
+| `compliance.grantedActions`     | int32            | Actions the effective rules grant, wildcards expanded    |
+| `compliance.usedActions`        | int32            | Granted actions observed in use                          |
+| `compliance.wildcardRules[]`    | ComplianceRule[] | Effective rules granting through a wildcard, used or not |
+| `compliance.excessRules[]`      | ComplianceRule[] | The specific excess RBAC rules (details below)           |
+| `compliance.uncoveredRules[]`   | ComplianceRule[] | The specific uncovered observed rules                    |
+| `compliance.hasSensitiveExcess` | bool             | True when excess grants include sensitive resources      |
+| `compliance.sensitiveExcess`    | string[]         | Sensitive resources with unused grants (detail)          |
+| `compliance.lastEvaluatedTime`  | date-time        | When compliance was last evaluated                       |
 
 ### ComplianceRule
 

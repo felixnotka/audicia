@@ -95,6 +95,22 @@ type ComplianceReport struct {
 	// (possible via aggregated ClusterRoles or other mechanisms not yet resolved).
 	UncoveredCount int32 `json:"uncoveredCount"`
 
+	// GrantedActions is the number of actions the effective rules grant: one
+	// verb on one resource of one API group, or one verb on one non-resource
+	// URL. A wildcard counts as every action it opens on this cluster. The
+	// score is UsedActions out of GrantedActions.
+	// +optional
+	GrantedActions int32 `json:"grantedActions,omitempty"`
+
+	// UsedActions is the number of granted actions observed in use.
+	// +optional
+	UsedActions int32 `json:"usedActions,omitempty"`
+
+	// WildcardRules lists the effective rules that grant through a wildcard in
+	// API groups, resources, verbs or non-resource URLs, whether used or not.
+	// +optional
+	WildcardRules []ComplianceRule `json:"wildcardRules,omitempty"`
+
 	// HasSensitiveExcess is true when excess RBAC grants include sensitive
 	// resources (secrets, nodes, webhookconfigurations, etc.).
 	// +optional

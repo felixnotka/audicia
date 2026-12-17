@@ -28,9 +28,23 @@ Major.Minor, and CI auto-increments the patch on each release to `main`.
   **Upgrade:** Helm does not upgrade CRDs; apply
   `crds/audicia.io_audiciareports.yaml` from the 0.6 chart before upgrading the
   operator.
+- **The score counts actions, not rules** – it was the share of effective rules
+  used, one rule counting as one whatever it covered: `*` on everything with
+  one action used scored 100 Green, five single-resource rules with one used 20
+  Red. The score is now the share of granted actions used – one verb on one
+  resource of one API group, or on one non-resource URL – with a wildcard
+  counted as every action it opens, read from the API server's discovery
+  endpoints. The report gains `compliance.grantedActions`,
+  `compliance.usedActions` and `compliance.wildcardRules`, which lists every
+  grant through a wildcard, used or not. Scores of broad grants drop
+  accordingly.
 
 ### Fixed
 
+- **A rule with `resourceNames` counted as unused** – and its use as uncovered,
+  so a subject restricted to named objects looked both overprivileged and
+  underprivileged. Such a rule now covers observed actions on its resource and
+  verbs.
 - **A restart lost every report's history** – the observed rules, their counts
   and `firstSeen` lived only in memory, so after a restart of the operator, an
   upgrade or a change to the source, the next flush replaced each report with

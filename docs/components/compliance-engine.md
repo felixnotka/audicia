@@ -58,10 +58,13 @@ cache rather than API server calls.
 ## Diff Engine
 
 The diff engine is a pure function:
-`Evaluate(observed []ObservedRule, effective []ScopedRule) *ComplianceReport`.
+`Evaluate(observed []ObservedRule, effective []ScopedRule, catalog Catalog) *ComplianceReport`.
 
-**Score:** `usedEffective / totalEffective × 100` – classifies each effective
-rule as **used** (exercised by an observed action), **excess** (never observed),
+**Score:** `usedActions / grantedActions × 100`, where an action is one verb on
+one resource of one API group (or one verb on one non-resource URL) and a
+wildcard counts as every action it opens according to the API server's
+discovery endpoints. Every grant through a wildcard is listed in
+`wildcardRules`. Evaluate also classifies each effective rule as **used** (exercised by an observed action), **excess** (never observed),
 or flags observed actions with no effective rule as **uncovered**. The full list
 of excess and uncovered rules is available in `compliance.excessRules` and
 `compliance.uncoveredRules`. Excess grants on sensitive resources (secrets,
@@ -99,17 +102,19 @@ continues normally.
 | `matchesSubject`               | Three-way identity matching across ServiceAccount, User, and Group subject types.                         |
 | `rulesFromClusterRoleBindings` | Lists all ClusterRoleBindings, filters by subject match, resolves each to its backing ClusterRole rules.  |
 | `rulesFromRoleBindings`        | Lists all RoleBindings in a namespace, filters by subject match, resolves each to its backing Role rules. |
+| `DiscoveryCatalog`             | The resources and verbs the API server serves, read from discovery and kept for 10 minutes.               |
 
 ### Diff Engine (`pkg/diff/`)
 
-| Function              | Purpose                                                                                                                        |
-| --------------------- | ------------------------------------------------------------------------------------------------------------------------------ |
-| `Evaluate`            | Entry point for compliance scoring. Computes `score = usedEffective / totalEffective` and classifies severity.                 |
-| `matchesResourceRule` | Namespace-aware RBAC matching with `ResourceNames` exclusion. Handles wildcard expansion for API groups, resources, and verbs. |
-| `sliceCovers`         | Wildcard-aware set containment check. A `"*"` entry short-circuits to `true`.                                                  |
-| `markUsed`            | Tags **all** effective rules that cover an observed action, not just the first match. Required for accurate excess detection.  |
-| `classifyEffective`   | Partitions effective rules into used vs. excess buckets and flags sensitive excess grants.                                     |
-| `isCovered`           | Dispatch function that routes to `matchesResourceRule` or `matchesNonResourceURL` based on rule type.                          |
+| Function              | Purpose                                                                                                                                |
+| --------------------- | -------------------------------------------------------------------------------------------------------------------------------------- |
+| `Evaluate`            | Entry point for compliance scoring. Computes `score = usedActions / grantedActions` and classifies severity.                           |
+| `grantedActions`      | Counts the actions one effective rule grants, expanding wildcards through the discovery catalog.                                       |
+| `matchesResourceRule` | Namespace-aware RBAC matching; a `resourceNames` rule covers its resource and verbs. Handles wildcards in groups, resources and verbs. |
+| `sliceCovers`         | Wildcard-aware set containment check. A `"*"` entry short-circuits to `true`.                                                          |
+| `markUsed`            | Tags **all** effective rules that cover an observed action, not just the first match. Required for accurate excess detection.          |
+| `classifyEffective`   | Partitions effective rules into used vs. excess buckets and flags sensitive excess grants.                                             |
+| `isCovered`           | Dispatch function that routes to `matchesResourceRule` or `matchesNonResourceURL` based on rule type.                                  |
 
 ---
 

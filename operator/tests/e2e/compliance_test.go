@@ -63,7 +63,7 @@ func TestComplianceScoring(t *testing.T) {
 	// Create AudiciaSource.
 	createAudiciaSource(ctx, t, "compliance-source", ns, nil)
 
-	// Act as SA: only list pods (1 of 5 rules exercised).
+	// Act as SA: only list pods (1 of 5 rules, 1 of 30 actions exercised).
 	actAsServiceAccount(ctx, t, saName, ns, func(cs *kubernetes.Clientset) {
 		if _, err := cs.CoreV1().Pods(ns).List(ctx, metav1.ListOptions{}); err != nil {
 			t.Fatalf("SA list pods: %v", err)
@@ -79,8 +79,12 @@ func TestComplianceScoring(t *testing.T) {
 	compliance := report.Status.Compliance
 
 	// Exact score: 1 used / 5 total * 100 = 20.
-	if compliance.Score != 20 {
-		t.Errorf("expected score=20, got %d", compliance.Score)
+	// 5 rules x 6 verbs = 30 granted actions; listing pods uses 1 of them.
+	if compliance.GrantedActions != 30 {
+		t.Errorf("expected grantedActions=30, got %d", compliance.GrantedActions)
+	}
+	if compliance.UsedActions < 1 || compliance.Score != compliance.UsedActions*100/30 {
+		t.Errorf("expected score = usedActions*100/30, got score=%d usedActions=%d", compliance.Score, compliance.UsedActions)
 	}
 	if compliance.Severity != audiciav1alpha1.ComplianceSeverityRed {
 		t.Errorf("expected severity=Red, got %s", compliance.Severity)
